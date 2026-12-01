@@ -22,6 +22,16 @@ export const parseFlexibleDate = (dateStr: any): Date | null => {
   return isNaN(d.getTime()) ? null : d;
 };
 
+export const formatDateBR = (dateStr?: string): string => {
+  if (!dateStr) return '---';
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  const d = new Date(dateStr);
+  return isNaN(d.getTime()) ? '---' : d.toLocaleDateString('pt-BR');
+};
+
 export const getDaysRemaining = (expiryDate: string | undefined, todayMidnightMs?: number): number | null => {
   if (!expiryDate) return null;
   let baseMs = todayMidnightMs;

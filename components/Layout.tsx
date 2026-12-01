@@ -77,9 +77,9 @@ const Layout: React.FC<LayoutProps> = ({
   });
 
   return (
-    <div className="min-h-screen bg-[#181436] text-[#181236] font-['Plus_Jakarta_Sans',sans-serif] p-2 md:p-5 lg:p-6 antialiased flex flex-col justify-center">
+    <div className="min-h-screen bg-[#181436] text-[#181236] font-['Plus_Jakarta_Sans',sans-serif] p-2 md:p-5 lg:p-6 antialiased flex flex-col justify-center print-layout-reset">
       {/* Container Principal Estilo Card Flutuante Dark da Referência */}
-      <div className="w-full max-w-[1720px] mx-auto min-h-[96vh] rounded-[2.5rem] bg-gradient-to-br from-[#1e1944] via-[#231d50] to-[#292258] border border-[#372d77]/60 shadow-[0_30px_90px_rgba(10,8,30,0.65)] flex flex-col md:flex-row overflow-hidden relative">
+      <div className="w-full max-w-[1720px] mx-auto min-h-[96vh] rounded-[2.5rem] bg-gradient-to-br from-[#1e1944] via-[#231d50] to-[#292258] border border-[#372d77]/60 shadow-[0_30px_90px_rgba(10,8,30,0.65)] flex flex-col md:flex-row overflow-hidden relative print-layout-reset">
         
         {/* Barra Superior Mobile */}
         <div className="md:hidden flex items-center justify-between p-4 bg-[#211B4F] text-white no-print sticky top-0 z-[110] border-b border-[#362D78]">
@@ -226,7 +226,7 @@ const Layout: React.FC<LayoutProps> = ({
         </nav>
 
         {/* Área Principal de Conteúdo */}
-        <main className="flex-1 flex flex-col overflow-x-hidden min-h-full">
+        <main className="flex-1 flex flex-col overflow-x-hidden min-h-full print-layout-reset">
           {/* Top Header Barra da Referência */}
           <div className="no-print px-6 md:px-10 pt-7 pb-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
             {/* Boas-vindas / Título Principal */}
@@ -331,7 +331,7 @@ const Layout: React.FC<LayoutProps> = ({
           </div>
 
           {/* Conteúdo da Visão Ativa */}
-          <div className="flex-1 p-4 md:p-8 lg:p-10 pt-2 w-full max-w-full overflow-y-auto custom-scrollbar">
+          <div className="flex-1 p-4 md:p-8 lg:p-10 pt-2 w-full max-w-full overflow-y-auto custom-scrollbar print-layout-reset">
             {children}
           </div>
         </main>

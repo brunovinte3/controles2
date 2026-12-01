@@ -60,44 +60,72 @@
         }
         
         @media print {
+            @page {
+              size: A4 portrait;
+              margin: 7mm 7mm 9mm 7mm;
+            }
+
             .no-print { display: none !important; }
             .print-only { display: block !important; }
             
-            body, html, #root { 
+            html, body, #root { 
+              width: 100% !important;
               height: auto !important; 
+              min-height: 0 !important;
               overflow: visible !important; 
-              background: white !important;
-              color: black !important;
+              background: #ffffff !important;
+              background-image: none !important;
+              color: #111827 !important;
+              margin: 0 !important;
+              padding: 0 !important;
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
             }
 
-            /* Garante que o conteúdo principal ocupe toda a largura e altura necessária */
+            /* Libera wrappers do Layout para múltiplas folhas A4 sem corte */
+            .print-layout-reset,
             main {
-              height: auto !important;
-              overflow: visible !important;
               display: block !important;
+              width: 100% !important;
+              max-width: none !important;
+              height: auto !important;
+              min-height: 0 !important;
+              overflow: visible !important;
               padding: 0 !important;
               margin: 0 !important;
+              border: none !important;
+              border-radius: 0 !important;
+              box-shadow: none !important;
+              background: #ffffff !important;
+              background-image: none !important;
             }
 
             /* Remove sombras e bordas arredondadas exageradas no papel */
-            .rounded-\[3rem\], .rounded-\[4rem\], .rounded-\[2.5rem\] {
-              border-radius: 0.5rem !important;
+            .rounded-\[3rem\], .rounded-\[4rem\], .rounded-\[2\.5rem\], .rounded-\[2rem\] {
+              border-radius: 0.25rem !important;
             }
 
             .shadow-xl, .shadow-2xl, .shadow-sm {
-              shadow: none !important;
               box-shadow: none !important;
             }
 
-            /* Evita quebras de linha dentro de blocos de informação */
-            .print-break-inside-avoid {
-              break-inside: avoid;
-            }
-
-            /* Força tabelas a expandirem */
+            /* Repete cabeçalho de tabela e evita corte no meio de linhas */
             table {
               width: 100% !important;
               border-collapse: collapse !important;
+            }
+
+            thead {
+              display: table-header-group !important;
+            }
+
+            tfoot {
+              display: table-footer-group !important;
+            }
+
+            tr, .print-break-inside-avoid {
+              break-inside: avoid !important;
+              page-break-inside: avoid !important;
             }
         }
 

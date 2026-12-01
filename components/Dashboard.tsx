@@ -4,7 +4,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, AreaChart, Area 
 } from 'recharts';
 import { Employee, TrainingRecord, TrainingStatus, EmployeeSituation } from '../types';
-import { getDaysRemaining } from '../utils/calculations';
+import { getDaysRemaining, formatDateBR } from '../utils/calculations';
 import { STATUS_CONFIG, NR_COURSES, DEPT_COLORS, SITUATION_CONFIG } from '../constants';
 
 interface DashboardProps {
@@ -256,7 +256,7 @@ const Dashboard: React.FC<DashboardProps> = ({ employees, isAdmin }) => {
   const isCipaLabel = selectedCompany === 'CONDOMINIO A' ? 'CIPATR (NR 31.5)' : 'CIPA (NR 05)';
 
   return (
-    <div className="space-y-6 pb-12 animate-fadeIn">
+    <div className="space-y-6 pb-12 animate-fadeIn print:pb-0 print:space-y-0">
       {/* Barra de Filtro de Empresa Estilo Cápsula */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print bg-[#251F56]/60 backdrop-blur-md p-3.5 px-6 rounded-2xl border border-[#3A307E]/70">
         <div className="flex items-center gap-3">
@@ -652,8 +652,8 @@ const Dashboard: React.FC<DashboardProps> = ({ employees, isAdmin }) => {
 
       {/* MODAL DETALHES COM O MESMO ESTILO ELEGANTE */}
       {detailModal && (
-        <div className="fixed inset-0 bg-[#140F30]/80 backdrop-blur-xl z-[1500] flex items-center justify-center p-4 print:relative print:p-0 print:bg-white print:block">
-          <div className="bg-white w-full max-w-5xl rounded-[2.5rem] shadow-[0_30px_90px_rgba(0,0,0,0.4)] flex flex-col max-h-[90vh] border border-[#E7E4F5] print:max-h-none print:shadow-none print:border-none print:static print:w-full overflow-hidden animate-fadeIn">
+        <div className="fixed inset-0 bg-[#140F30]/80 backdrop-blur-xl z-[1500] flex items-center justify-center p-4 print:static print:p-0 print:bg-white print:block">
+          <div className="bg-white w-full max-w-5xl rounded-[2.5rem] shadow-[0_30px_90px_rgba(0,0,0,0.4)] flex flex-col max-h-[90vh] border border-[#E7E4F5] print:max-h-none print:shadow-none print:border-none print:static print:block print:w-full print:overflow-visible overflow-hidden animate-fadeIn">
              
              {/* Header do Modal */}
              <header className="p-7 px-8 border-b border-[#EBE8F6] flex justify-between items-center bg-white sticky top-0 z-10 no-print">
@@ -679,23 +679,16 @@ const Dashboard: React.FC<DashboardProps> = ({ employees, isAdmin }) => {
                 </div>
              </header>
 
-             {/* Cabeçalho de Impressão */}
-             <div className="hidden print:block p-8 border-b-2 border-gray-300 mb-6 bg-gray-50">
-                <div className="flex justify-between items-center mb-4">
-                   <h1 className="text-2xl font-black uppercase text-gray-900 tracking-tight">ControlSST Analytics</h1>
-                   <div className="text-right">
-                      <p className="text-xs font-bold text-gray-500 uppercase">Relatório</p>
-                      <p className="text-lg font-black text-gray-900">{detailModal.label}</p>
-                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4 text-xs font-medium text-gray-600">
-                   <p>Filtro: {selectedCompany}</p>
-                   <p className="text-right">Data de Emissão: {new Date().toLocaleString('pt-BR')}</p>
+             {/* Cabeçalho de Impressão Compacto A4 */}
+             <div className="hidden print:block pb-2 border-b-2 border-gray-800 mb-3 bg-white">
+                <div className="flex justify-between items-baseline">
+                   <h1 className="text-xs font-black uppercase text-gray-900 tracking-tight">ControlSST • {detailModal.label}</h1>
+                   <p className="text-[8px] font-bold text-gray-600">Filtro: {selectedCompany} • Emissão: {new Date().toLocaleString('pt-BR')}</p>
                 </div>
              </div>
 
              {/* Conteúdo com Lista de Colaboradores e Setores */}
-             <div className="flex-1 overflow-y-auto p-8 space-y-8 custom-scrollbar print:overflow-visible print:p-0">
+             <div className="flex-1 overflow-y-auto p-8 space-y-8 custom-scrollbar print:overflow-visible print:p-0 print:space-y-3">
                 {detailModal.data.length === 0 ? (
                   <div className="text-center py-16 text-[#8B85B5]">
                     <span className="text-4xl block mb-2">🎉</span>
@@ -703,50 +696,50 @@ const Dashboard: React.FC<DashboardProps> = ({ employees, isAdmin }) => {
                   </div>
                 ) : (
                   detailModal.data.map((sec, idx) => (
-                    <div key={idx} className="space-y-3 print:break-inside-avoid mb-6">
-                      <div className="border-b border-[#E5E2F3] pb-2 flex items-center justify-between">
-                        <h4 className="font-black text-[#5439C7] uppercase tracking-wider text-xs">{sec.sector}</h4>
-                        <span className="text-[10px] font-bold text-[#8680B0] bg-[#F2F0FA] px-2.5 py-0.5 rounded-full">
+                    <div key={idx} className="space-y-3 print:space-y-1.5 mb-6 print:mb-3">
+                      <div className="border-b border-[#E5E2F3] print:border-gray-400 pb-2 print:pb-0.5 flex items-center justify-between">
+                        <h4 className="font-black text-[#5439C7] print:text-gray-900 uppercase tracking-wider text-xs print:text-[10px]">{sec.sector}</h4>
+                        <span className="text-[10px] print:text-[8px] font-bold text-[#8680B0] print:text-gray-700 bg-[#F2F0FA] print:bg-transparent px-2.5 py-0.5 print:p-0 rounded-full">
                           {sec.list.length} Registros
                         </span>
                       </div>
                       
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 print:grid-cols-1">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 print:grid-cols-2 print:gap-1.5">
                         {sec.list.map((item: any, i: number) => (
-                          <div key={i} className="bg-[#FAF9FE] border border-[#E9E7F6] p-4 rounded-2xl flex justify-between items-center hover:border-[#5439C7]/40 transition-all">
-                            <div className="flex-1">
-                              <div className="flex items-center gap-2 mb-1">
-                                 <p className="text-xs font-extrabold text-[#181236] uppercase">{item.name}</p>
-                                 <span className={`px-2 py-0.5 rounded text-[8px] font-bold uppercase ${SITUATION_CONFIG[item.situation as EmployeeSituation]?.bg || 'bg-gray-100'} ${SITUATION_CONFIG[item.situation as EmployeeSituation]?.text || 'text-gray-700'}`}>
+                          <div key={i} className="bg-[#FAF9FE] print:bg-white border border-[#E9E7F6] print:border-gray-300 p-4 print:p-2 rounded-2xl print:rounded-md flex justify-between items-center hover:border-[#5439C7]/40 transition-all print:break-inside-avoid">
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2 mb-1 print:mb-0.5">
+                                 <p className="text-xs print:text-[9px] font-extrabold text-[#181236] uppercase truncate">{item.name}</p>
+                                 <span className={`px-2 py-0.5 print:px-1 print:py-0 rounded text-[8px] print:text-[7px] font-bold uppercase ${SITUATION_CONFIG[item.situation as EmployeeSituation]?.bg || 'bg-gray-100'} ${SITUATION_CONFIG[item.situation as EmployeeSituation]?.text || 'text-gray-700'}`}>
                                   {SITUATION_CONFIG[item.situation as EmployeeSituation]?.label || item.situation}
                                 </span>
                               </div>
                               
-                              <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-[#716A9E]">
+                              <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] print:text-[8px] text-[#716A9E] print:text-gray-700">
                                  <p>RE: <span className="font-bold text-[#181236]">{item.reg}</span></p>
-                                 <p className="text-right">Setor: <span className="font-bold text-[#181236]">{item.setor}</span></p>
-                                 <p className="col-span-2">Função: <span className="font-bold text-[#181236]">{item.role}</span></p>
+                                 <p className="text-right truncate">Setor: <span className="font-bold text-[#181236]">{item.setor}</span></p>
+                                 <p className="col-span-2 truncate">Função: <span className="font-bold text-[#181236]">{item.role}</span></p>
                               </div>
 
-                              <div className="flex flex-wrap gap-1.5 mt-2.5">
+                              <div className="flex flex-wrap gap-1.5 print:gap-1 mt-2.5 print:mt-1">
                                 {item.courses.map((c: any) => (
                                   <span 
                                     key={c.cid} 
-                                    className={`text-[9px] font-bold px-2 py-0.5 rounded-lg uppercase ${
+                                    className={`text-[9px] print:text-[7.5px] font-bold px-2 py-0.5 print:px-1 print:py-0 rounded-lg print:rounded uppercase ${
                                       c.record.status === 'EXPIRED' 
                                         ? 'bg-red-100 text-red-700 border border-red-200' 
                                         : 'bg-[#ECE8FC] text-[#5439C7] border border-[#DFD9F7]'
                                     }`}
                                   >
-                                    {c.cid}: Venc. {c.record.expiryDate ? new Date(c.record.expiryDate).toLocaleDateString('pt-BR') : '---'}
+                                    {c.cid}: Venc. {formatDateBR(c.record.expiryDate)}
                                   </span>
                                 ))}
                               </div>
                             </div>
 
                             {(detailModal.type === 'CIPEROS' || detailModal.type === 'BRIGADISTAS') && (
-                              <div className="ml-3">
-                                 <span className={`w-9 h-9 rounded-xl flex items-center justify-center text-white font-black text-xs shadow-md ${detailModal.type === 'CIPEROS' ? 'bg-[#00D26A]' : 'bg-red-500'}`}>
+                              <div className="ml-3 print:ml-1.5">
+                                 <span className={`w-9 h-9 print:w-6 print:h-6 rounded-xl print:rounded-md flex items-center justify-center text-white font-black text-xs print:text-[9px] shadow-md ${detailModal.type === 'CIPEROS' ? 'bg-[#00D26A]' : 'bg-red-500'}`}>
                                    {detailModal.type === 'CIPEROS' ? 'C' : 'B'}
                                  </span>
                               </div>
@@ -759,7 +752,7 @@ const Dashboard: React.FC<DashboardProps> = ({ employees, isAdmin }) => {
                 )}
              </div>
              
-             <footer className="hidden print:block p-6 border-t border-gray-200 text-center text-[9px] font-bold text-gray-500 uppercase tracking-wider">
+             <footer className="hidden print:block pt-2 mt-2 border-t border-gray-300 text-center text-[8px] font-bold text-gray-500 uppercase tracking-wider">
                 CONTROLSST - SISTEMA DE AUDITORIA E GESTÃO NORMATIVA DE SST
              </footer>
           </div>

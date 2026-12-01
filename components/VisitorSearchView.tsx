@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Employee, TrainingStatus } from '../types';
 import { STATUS_CONFIG, NR_COURSES, SITUATION_CONFIG } from '../constants';
-import { getDaysRemaining } from '../utils/calculations';
+import { getDaysRemaining, formatDateBR } from '../utils/calculations';
 import { StorageService } from '../services/storage';
 
 interface VisitorSearchViewProps {
@@ -112,43 +112,43 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
       </div>
 
       {selectedEmployee ? (
-        <div className="animate-fadeIn space-y-6">
-          <div className="bg-white rounded-[2.5rem] shadow-[0_15px_40px_rgba(0,0,0,0.12)] border border-[#ECEAF6] overflow-hidden print:shadow-none print:border-none print:m-0 print:p-0">
+        <div className="animate-fadeIn space-y-6 print:space-y-2">
+          <div className="bg-white rounded-[2.5rem] shadow-[0_15px_40px_rgba(0,0,0,0.12)] border border-[#ECEAF6] overflow-hidden print:overflow-visible print:shadow-none print:border-none print:m-0 print:p-0">
             
             {/* Header da Ficha do Trabalhador */}
-            <div className="p-8 md:p-10 bg-[#F9F8FD] flex flex-col md:flex-row items-center gap-6 border-b border-[#ECEAF6] relative">
+            <div className="p-8 md:p-10 print:p-3 bg-[#F9F8FD] print:bg-white flex flex-col md:flex-row print:flex-row items-center gap-6 print:gap-3 border-b border-[#ECEAF6] print:border-gray-800 relative">
               
-              <div className="w-28 h-28 md:w-32 md:h-32 rounded-3xl bg-white border-2 border-[#DFD9F5] shadow-lg overflow-hidden flex-shrink-0 flex items-center justify-center">
+              <div className="w-28 h-28 md:w-32 md:h-32 print:w-14 print:h-14 rounded-3xl print:rounded-xl bg-white border-2 border-[#DFD9F5] shadow-lg overflow-hidden flex-shrink-0 flex items-center justify-center">
                 {selectedEmployee.photoUrl ? (
                   <img src={selectedEmployee.photoUrl} alt={selectedEmployee.name} className="w-full h-full object-cover" />
                 ) : (
-                  <div className="text-4xl text-[#5439C7] font-black">
+                  <div className="text-4xl print:text-xl text-[#5439C7] font-black">
                     {selectedEmployee.name?.charAt(0) || '?'}
                   </div>
                 )}
               </div>
 
-              <div className="flex-1 text-center md:text-left">
-                <div className="flex flex-col md:flex-row md:items-center gap-3 mb-2">
-                  <h3 className="text-2xl font-black text-[#181236] uppercase tracking-tight">
+              <div className="flex-1 text-center md:text-left print:text-left">
+                <div className="flex flex-col md:flex-row print:flex-row md:items-center gap-3 print:gap-2 mb-2 print:mb-1">
+                  <h3 className="text-2xl print:text-sm font-black text-[#181236] uppercase tracking-tight">
                     {selectedEmployee.name}
                   </h3>
-                  <span className="bg-[#5439C7] text-white px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider w-fit mx-auto md:mx-0">
+                  <span className="bg-[#5439C7] text-white px-3 py-1 print:px-2 print:py-0.5 rounded-full text-[10px] print:text-[8px] font-bold uppercase tracking-wider w-fit mx-auto md:mx-0 print:mx-0">
                     RE: {selectedEmployee.registration}
                   </span>
-                  <span className="px-2.5 py-0.5 rounded text-[9px] font-bold uppercase bg-gray-200 text-gray-800">
+                  <span className="px-2.5 py-0.5 rounded text-[9px] print:text-[8px] font-bold uppercase bg-gray-200 text-gray-800">
                     {selectedEmployee.situation}
                   </span>
                 </div>
                 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-3 print:gap-1 mt-3 print:mt-1">
                   <div>
-                    <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Empresa / Unidade</p>
-                    <p className="text-sm font-extrabold text-[#181236]">{selectedEmployee.company || 'N/A'}</p>
+                    <p className="text-[9px] print:text-[7.5px] font-bold text-[#8680B0] uppercase tracking-wider">Empresa / Unidade</p>
+                    <p className="text-sm print:text-[10px] font-extrabold text-[#181236]">{selectedEmployee.company || 'N/A'}</p>
                   </div>
                   <div>
-                    <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Setor & Função</p>
-                    <p className="text-sm font-extrabold text-[#181236]">{selectedEmployee.setor} • {selectedEmployee.role}</p>
+                    <p className="text-[9px] print:text-[7.5px] font-bold text-[#8680B0] uppercase tracking-wider">Setor & Função</p>
+                    <p className="text-sm print:text-[10px] font-extrabold text-[#181236]">{selectedEmployee.setor} • {selectedEmployee.role}</p>
                   </div>
                 </div>
               </div>
@@ -164,23 +164,23 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
             </div>
 
             {/* Tabela de Treinamentos */}
-            <div className="p-6 md:p-8 overflow-x-auto">
-              <h4 className="text-xs font-black text-[#181236] uppercase tracking-wider mb-6 flex items-center gap-2">
+            <div className="p-6 md:p-8 print:p-2 overflow-x-auto print:overflow-visible">
+              <h4 className="text-xs print:text-[9px] font-black text-[#181236] uppercase tracking-wider mb-6 print:mb-2 flex items-center gap-2">
                 <span className="w-2 h-2 bg-[#5439C7] rounded-full"></span>
                 Grade de Treinamentos e NRs Vinculadas
               </h4>
               
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b-2 border-[#ECEAF6] text-[10px] font-bold uppercase text-[#8680B0]">
-                    <th className="pb-3 pr-4">Treinamento</th>
-                    <th className="pb-3 px-4">Conclusão</th>
-                    <th className="pb-3 px-4">Validade</th>
-                    <th className="pb-3 px-4 text-center">Dias Restantes</th>
-                    <th className="pb-3 pl-4 text-right">Status</th>
+                  <tr className="border-b-2 border-[#ECEAF6] print:border-gray-800 text-[10px] print:text-[8px] font-bold uppercase text-[#8680B0] print:text-gray-900">
+                    <th className="pb-3 pr-4 print:py-1 print:px-1.5">Treinamento</th>
+                    <th className="pb-3 px-4 print:py-1 print:px-1.5">Conclusão</th>
+                    <th className="pb-3 px-4 print:py-1 print:px-1.5">Validade</th>
+                    <th className="pb-3 px-4 text-center print:py-1 print:px-1.5">Dias Restantes</th>
+                    <th className="pb-3 pl-4 text-right print:py-1 print:px-1.5">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#F2F0FA]">
+                <tbody className="divide-y divide-[#F2F0FA] print:divide-gray-200">
                   {NR_COURSES.map(course => {
                     const training = selectedEmployee.trainings?.[course.id];
                     const status = training?.status || 'NOT_TRAINED';
@@ -188,23 +188,23 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
                     
                     return (
                       <tr key={course.id} className="hover:bg-[#F9F8FD] transition-colors">
-                        <td className="py-4 pr-4">
-                          <p className="text-xs font-black text-[#181236] uppercase">{course.id}</p>
-                          <p className="text-[10px] font-semibold text-[#8680B0] leading-none mt-0.5">{course.name}</p>
+                        <td className="py-4 pr-4 print:py-[3px] print:px-1.5">
+                          <p className="text-xs print:text-[8.5px] font-black text-[#181236] uppercase leading-tight">{course.id} <span className="hidden print:inline font-semibold text-gray-600 normal-case">• {course.name}</span></p>
+                          <p className="text-[10px] font-semibold text-[#8680B0] leading-none mt-0.5 print:hidden">{course.name}</p>
                         </td>
-                        <td className="py-4 px-4 text-xs font-bold text-[#181236]">
-                          {training?.completionDate ? new Date(training.completionDate).toLocaleDateString('pt-BR') : '-'}
+                        <td className="py-4 px-4 print:py-[3px] print:px-1.5 text-xs print:text-[8.5px] font-bold text-[#181236]">
+                          {formatDateBR(training?.completionDate)}
                         </td>
-                        <td className="py-4 px-4 text-xs font-bold text-[#181236]">
-                          {training?.expiryDate ? new Date(training.expiryDate).toLocaleDateString('pt-BR') : '-'}
+                        <td className="py-4 px-4 print:py-[3px] print:px-1.5 text-xs print:text-[8.5px] font-bold text-[#181236]">
+                          {formatDateBR(training?.expiryDate)}
                         </td>
-                        <td className="py-4 px-4 text-center">
-                          <span className={`text-[10px] font-black uppercase ${days !== null && days < 0 ? 'text-red-500' : 'text-[#00A850]'}`}>
+                        <td className="py-4 px-4 print:py-[3px] print:px-1.5 text-center">
+                          <span className={`text-[10px] print:text-[8px] font-black uppercase ${days !== null && days < 0 ? 'text-red-500' : 'text-[#00A850]'}`}>
                             {days !== null ? (days < 0 ? `Vencido (${Math.abs(days)}d)` : `${days} dias`) : '-'}
                           </span>
                         </td>
-                        <td className="py-4 pl-4 text-right">
-                          <span className={`inline-block px-3 py-1 rounded-xl text-[8px] font-black uppercase tracking-wider ${
+                        <td className="py-4 pl-4 print:py-[3px] print:px-1.5 text-right">
+                          <span className={`inline-block px-3 py-1 print:px-1.5 print:py-0 rounded-xl print:rounded text-[8px] font-black uppercase tracking-wider ${
                             status === 'VALID' ? 'bg-[#E6FAF0] text-[#00A850]' :
                             status === 'EXPIRING' ? 'bg-[#FDF3E7] text-[#C27803]' :
                             status === 'EXPIRED' ? 'bg-red-100 text-red-700' :
