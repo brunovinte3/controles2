@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Employee, TrainingStatus, TrainingRecord, EmployeeSituation } from '../types';
 import { NR_COURSES, STATUS_CONFIG, SITUATION_CONFIG } from '../constants';
 import { getDaysRemaining, formatDateBR } from '../utils/calculations';
@@ -28,7 +28,7 @@ const SITUATION_SHORT_LABEL: Record<EmployeeSituation, string> = {
 const Reports: React.FC<ReportsProps> = ({ employees }) => {
   const [filters, setFilters] = useState({
     company: '',
-    setor: '',
+    setores: null as string[] | null, // null = todos os setores ativos
     status: '' as TrainingStatus | '',
     situation: '' as EmployeeSituation | '',
     course: '',
@@ -37,26 +37,59 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
     realization: '' as 'realizado' | 'nao_realizado' | '',
   });
 
+  const [isSetorDropdownOpen, setIsSetorDropdownOpen] = useState(false);
+  const [setorSearch, setSetorSearch] = useState('');
+  const setorDropdownRef = useRef<HTMLDivElement>(null);
+
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 25;
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (setorDropdownRef.current && !setorDropdownRef.current.contains(e.target as Node)) {
+        setIsSetorDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const handlePrint = () => {
     window.print();
   };
 
-  const companies = useMemo(() => Array.from(new Set(employees.map(e => e.company))), [employees]);
-  const setores = useMemo(() => Array.from(new Set(employees.map(e => e.setor))), [employees]);
+  const companies = useMemo(() => Array.from(new Set(employees.map(e => e.company))).sort((a, b) => a.localeCompare(b, 'pt-BR')), [employees]);
+  const setores = useMemo(() => Array.from(new Set(employees.map(e => e.setor))).sort((a, b) => a.localeCompare(b, 'pt-BR')), [employees]);
+
+  const filteredSetoresList = useMemo(() => {
+    const q = setorSearch.trim().toLowerCase();
+    if (!q) return setores;
+    return setores.filter(s => s.toLowerCase().includes(q));
+  }, [setores, setorSearch]);
+
+  const isSetorChecked = (s: string) => filters.setores === null || filters.setores.includes(s);
+
+  const toggleSetor = (s: string) => {
+    setFilters(prev => {
+      const current = prev.setores === null ? [...setores] : [...prev.setores];
+      const exists = current.includes(s);
+      const next = exists ? current.filter(item => item !== s) : [...current, s];
+      // Se todos estiverem marcados, normaliza para null (Todos)
+      return { ...prev, setores: next.length === setores.length ? null : next };
+    });
+  };
 
   const reportData = useMemo(() => {
     const result: any[] = [];
     const searchLower = filters.search.trim().toLowerCase();
+    const selectedSetorSet = filters.setores !== null ? new Set(filters.setores) : null;
 
     employees.forEach(emp => {
       const matchesSearch = !searchLower ||
         emp.name.toLowerCase().includes(searchLower) ||
         String(emp.registration || '').toLowerCase().includes(searchLower);
       const matchesCompany = !filters.company || emp.company === filters.company;
-      const matchesSetor = !filters.setor || emp.setor === filters.setor;
+      const matchesSetor = selectedSetorSet === null || selectedSetorSet.has(emp.setor);
       const matchesSituation = !filters.situation || emp.situation === filters.situation;
 
       if (!matchesSearch || !matchesCompany || !matchesSetor || !matchesSituation) return;
@@ -120,7 +153,13 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
     const parts: string[] = [];
     if (filters.company) parts.push(`Empresa: ${filters.company}`);
     if (filters.course) parts.push(`Curso: ${COURSE_NAME_MAP[filters.course] || filters.course}`);
-    if (filters.setor) parts.push(`Setor: ${filters.setor}`);
+    if (filters.setores !== null) {
+      parts.push(
+        filters.setores.length === 0
+          ? 'Setores: Nenhum selecionado'
+          : `Setores (${filters.setores.length}): ${filters.setores.join(', ')}`
+      );
+    }
     if (filters.status) parts.push(`Status: ${STATUS_CONFIG[filters.status]?.label || filters.status}`);
     if (filters.situation) parts.push(`Situação: ${SITUATION_CONFIG[filters.situation]?.label || filters.situation}`);
     if (filters.realization) parts.push(`Aproveitamento: ${filters.realization === 'realizado' ? 'Realizado' : 'Não Realizado'}`);
@@ -157,7 +196,10 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
             <span>🔍</span> Filtros de Auditoria
           </span>
           <button 
-            onClick={() => setFilters({ company: '', setor: '', status: '', situation: '', course: '', search: '', period: 'all', realization: '' })}
+            onClick={() => {
+              setFilters({ company: '', setores: null, status: '', situation: '', course: '', search: '', period: 'all', realization: '' });
+              setSetorSearch('');
+            }}
             className="text-[11px] font-bold text-[#7C74A7] hover:text-[#5439C7] transition-colors"
           >
             Limpar Filtros
@@ -189,16 +231,81 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
             </select>
           </div>
 
-          <div>
-            <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Setor</label>
-            <select 
-              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all" 
-              value={filters.setor} 
-              onChange={e => setFilters({...filters, setor: e.target.value})}
+          <div className="relative" ref={setorDropdownRef}>
+            <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Setor (Múltiplo)</label>
+            <button
+              type="button"
+              onClick={() => setIsSetorDropdownOpen(prev => !prev)}
+              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all flex items-center justify-between gap-2 text-left"
             >
-              <option value="">Todos os Setores</option>
-              {setores.map(s => <option key={s} value={s}>{s}</option>)}
-            </select>
+              <span className="truncate">
+                {filters.setores === null
+                  ? 'Todos os Setores'
+                  : filters.setores.length === 0
+                    ? 'Nenhum Setor'
+                    : filters.setores.length === 1
+                      ? filters.setores[0]
+                      : `${filters.setores.length} setores ativos`}
+              </span>
+              <span className="text-[10px] text-[#7E77A9] flex-shrink-0">
+                {isSetorDropdownOpen ? '▴' : '▾'}
+              </span>
+            </button>
+
+            {isSetorDropdownOpen && (
+              <div className="absolute left-0 mt-2 w-72 max-w-[90vw] bg-white rounded-2xl shadow-2xl border border-[#DDD7F4] z-50 p-3 space-y-2.5 animate-fadeIn">
+                <input
+                  type="text"
+                  value={setorSearch}
+                  onChange={e => setSetorSearch(e.target.value)}
+                  placeholder="Filtrar setor..."
+                  className="w-full bg-[#F5F4FC] border border-[#E1DCF5] focus:border-[#5439C7] rounded-xl px-3 py-1.5 text-xs font-bold text-[#1A143E] outline-none placeholder-[#9791BE]"
+                />
+                <div className="flex items-center justify-between gap-2 border-b border-[#F0EEF8] pb-2">
+                  <button
+                    type="button"
+                    onClick={() => setFilters(prev => ({ ...prev, setores: null }))}
+                    className="flex-1 py-1.5 px-2 bg-[#ECE8FC] hover:bg-[#5439C7] text-[#5439C7] hover:text-white rounded-lg text-[10px] font-extrabold uppercase transition-colors"
+                  >
+                    Marcar Todos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilters(prev => ({ ...prev, setores: [] }))}
+                    className="flex-1 py-1.5 px-2 bg-[#F5F4FC] hover:bg-red-500 text-[#7C74A7] hover:text-white rounded-lg text-[10px] font-extrabold uppercase transition-colors"
+                  >
+                    Desmarcar Todos
+                  </button>
+                </div>
+                <div className="max-h-56 overflow-y-auto pr-1 space-y-1 custom-scrollbar">
+                  {filteredSetoresList.length > 0 ? filteredSetoresList.map(s => {
+                    const checked = isSetorChecked(s);
+                    return (
+                      <label
+                        key={s}
+                        className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl cursor-pointer transition-colors text-xs font-bold ${
+                          checked
+                            ? 'bg-[#F5F4FC] text-[#1A143E]'
+                            : 'text-[#8680B0] hover:bg-gray-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSetor(s)}
+                          className="w-4 h-4 rounded accent-[#5439C7] cursor-pointer flex-shrink-0"
+                        />
+                        <span className="truncate uppercase">{s}</span>
+                      </label>
+                    );
+                  }) : (
+                    <p className="text-center text-[10px] font-bold text-[#8680B0] py-3">
+                      Nenhum setor encontrado
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <div>
@@ -379,8 +486,8 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
               Emitido em {new Date().toLocaleString('pt-BR')}
             </span>
           </div>
-          <div className="flex justify-between items-center gap-4 mt-1 text-[8px] leading-tight">
-            <p className="font-semibold text-gray-700 truncate max-w-[68%]">
+          <div className="flex justify-between items-start gap-4 mt-1 text-[8px] leading-tight">
+            <p className="font-semibold text-gray-700 break-words max-w-[68%]">
               <span className="font-black uppercase text-gray-900">Filtros:</span> {activeFiltersSummary}
             </p>
             <p className="font-bold text-gray-900 whitespace-nowrap">
