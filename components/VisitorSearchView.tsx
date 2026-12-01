@@ -189,7 +189,7 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
                     return (
                       <tr key={course.id} className="hover:bg-[#F9F8FD] transition-colors">
                         <td className="py-4 pr-4 print:py-[3px] print:px-1.5">
-                          <p className="text-xs print:text-[8.5px] font-black text-[#181236] uppercase leading-tight">{course.id} <span className="hidden print:inline font-semibold text-gray-600 normal-case">• {course.name}</span></p>
+                          <p className="text-xs print:text-[8.5px] font-black text-[#181236] uppercase leading-tight">{course.id} <span className="print-only-inline font-semibold text-gray-600 normal-case">• {course.name}</span></p>
                           <p className="text-[10px] font-semibold text-[#8680B0] leading-none mt-0.5 print:hidden">{course.name}</p>
                         </td>
                         <td className="py-4 px-4 print:py-[3px] print:px-1.5 text-xs print:text-[8.5px] font-bold text-[#181236]">

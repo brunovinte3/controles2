@@ -680,7 +680,7 @@ const Dashboard: React.FC<DashboardProps> = ({ employees, isAdmin }) => {
              </header>
 
              {/* Cabeçalho de Impressão Compacto A4 */}
-             <div className="hidden print:block pb-2 border-b-2 border-gray-800 mb-3 bg-white">
+             <div className="print-only pb-2 border-b-2 border-gray-800 mb-3 bg-white">
                 <div className="flex justify-between items-baseline">
                    <h1 className="text-xs font-black uppercase text-gray-900 tracking-tight">ControlSST • {detailModal.label}</h1>
                    <p className="text-[8px] font-bold text-gray-600">Filtro: {selectedCompany} • Emissão: {new Date().toLocaleString('pt-BR')}</p>
@@ -752,7 +752,7 @@ const Dashboard: React.FC<DashboardProps> = ({ employees, isAdmin }) => {
                 )}
              </div>
              
-             <footer className="hidden print:block pt-2 mt-2 border-t border-gray-300 text-center text-[8px] font-bold text-gray-500 uppercase tracking-wider">
+             <footer className="print-only pt-2 mt-2 border-t border-gray-300 text-center text-[8px] font-bold text-gray-500 uppercase tracking-wider">
                 CONTROLSST - SISTEMA DE AUDITORIA E GESTÃO NORMATIVA DE SST
              </footer>
           </div>

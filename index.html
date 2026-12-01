@@ -59,6 +59,9 @@
           color: #F4F3FB;
         }
         
+        .print-only { display: none; }
+        .print-only-inline { display: none; }
+
         @media print {
             @page {
               size: A4 portrait;
@@ -67,6 +70,7 @@
 
             .no-print { display: none !important; }
             .print-only { display: block !important; }
+            .print-only-inline { display: inline !important; }
             
             html, body, #root { 
               width: 100% !important;
@@ -86,6 +90,7 @@
             .print-layout-reset,
             main {
               display: block !important;
+              position: static !important;
               width: 100% !important;
               max-width: none !important;
               height: auto !important;
@@ -98,6 +103,12 @@
               box-shadow: none !important;
               background: #ffffff !important;
               background-image: none !important;
+            }
+
+            .animate-fadeIn {
+              animation: none !important;
+              opacity: 1 !important;
+              transform: none !important;
             }
 
             /* Remove sombras e bordas arredondadas exageradas no papel */

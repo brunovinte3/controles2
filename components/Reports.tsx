@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { flushSync } from 'react-dom';
 import { Employee, TrainingStatus, TrainingRecord, EmployeeSituation } from '../types';
 import { NR_COURSES, STATUS_CONFIG, SITUATION_CONFIG } from '../constants';
 import { getDaysRemaining, formatDateBR } from '../utils/calculations';
@@ -39,26 +38,9 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
   });
 
   const [currentPage, setCurrentPage] = useState(1);
-  const [isPrintMode, setIsPrintMode] = useState(false);
   const pageSize = 25;
 
-  useEffect(() => {
-    const handleBeforePrint = () => {
-      flushSync(() => setIsPrintMode(true));
-    };
-    const handleAfterPrint = () => {
-      setIsPrintMode(false);
-    };
-    window.addEventListener('beforeprint', handleBeforePrint);
-    window.addEventListener('afterprint', handleAfterPrint);
-    return () => {
-      window.removeEventListener('beforeprint', handleBeforePrint);
-      window.removeEventListener('afterprint', handleAfterPrint);
-    };
-  }, []);
-
   const handlePrint = () => {
-    flushSync(() => setIsPrintMode(true));
     window.print();
   };
 
@@ -386,98 +368,96 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
       </div>
 
       {/* VERSÃO DEDICADA DE IMPRESSÃO A4 ALTA DENSIDADE (100% DOS FILTROS APLICADOS, SEM CORTES) */}
-      {isPrintMode && (
-        <div className="hidden print:block w-full text-gray-900 bg-white">
-          {/* Cabeçalho Compacto A4 */}
-          <div className="border-b-2 border-gray-800 pb-1.5 mb-2">
-            <div className="flex justify-between items-baseline">
-              <h1 className="text-[12px] font-black uppercase tracking-tight text-gray-900">
-                ControlSST • Relatório de Auditoria Normativa
-              </h1>
-              <span className="text-[8px] font-bold text-gray-600">
-                Emitido em {new Date().toLocaleString('pt-BR')}
-              </span>
-            </div>
-            <div className="flex justify-between items-center gap-4 mt-1 text-[8px] leading-tight">
-              <p className="font-semibold text-gray-700 truncate max-w-[68%]">
-                <span className="font-black uppercase text-gray-900">Filtros:</span> {activeFiltersSummary}
-              </p>
-              <p className="font-bold text-gray-900 whitespace-nowrap">
-                Colabs: {stats.uniqueEmployees} | Reg: {stats.totalRecords} |{' '}
-                <span className="text-emerald-800">Vál: {stats.valid}</span> |{' '}
-                <span className="text-amber-700">Al: {stats.expiring}</span> |{' '}
-                <span className="text-red-700">Venc: {stats.expired}</span>
-              </p>
-            </div>
+      <div className="print-only w-full text-gray-900 bg-white">
+        {/* Cabeçalho Compacto A4 */}
+        <div className="border-b-2 border-gray-800 pb-1.5 mb-2">
+          <div className="flex justify-between items-baseline">
+            <h1 className="text-[12px] font-black uppercase tracking-tight text-gray-900">
+              ControlSST • Relatório de Auditoria Normativa
+            </h1>
+            <span className="text-[8px] font-bold text-gray-600">
+              Emitido em {new Date().toLocaleString('pt-BR')}
+            </span>
           </div>
-
-          {/* Tabela Ultra-Compacta A4 (~45 linhas por página, cabeçalho repetido em toda folha) */}
-          <table className="w-full table-fixed border-collapse text-[8.5px] leading-[1.15]">
-            <thead className="bg-gray-100 text-gray-900 border-y border-gray-800 font-black uppercase text-[7.5px]">
-              <tr>
-                <th className="w-[8%] px-1 py-1 text-left">RE</th>
-                <th className="w-[24%] px-1 py-1 text-left">Colaborador</th>
-                <th className="w-[21%] px-1 py-1 text-left">Empresa / Setor</th>
-                <th className="w-[6%] px-1 py-1 text-center">Sit.</th>
-                <th className="w-[23%] px-1 py-1 text-left">Treinamento / NR</th>
-                <th className="w-[9%] px-1 py-1 text-center">Vencim.</th>
-                <th className="w-[9%] px-1 py-1 text-center">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {reportData.length > 0 ? reportData.map((item, idx) => {
-                const st = item.record.status as TrainingStatus;
-                const sit = item.employee.situation as EmployeeSituation;
-                const statusColor =
-                  st === 'VALID' ? 'text-emerald-800' :
-                  st === 'EXPIRING' ? 'text-amber-700' :
-                  st === 'EXPIRED' ? 'text-red-700' :
-                  'text-gray-500';
-
-                return (
-                  <tr
-                    key={`${item.employee.id}-${item.courseId}-${idx}`}
-                    className={`border-b border-gray-200 ${idx % 2 === 1 ? 'bg-gray-50' : 'bg-white'}`}
-                  >
-                    <td className="px-1 py-[2.5px] font-bold text-gray-700 truncate">
-                      {item.employee.registration}
-                    </td>
-                    <td className="px-1 py-[2.5px] font-bold text-gray-900 uppercase break-words">
-                      {item.employee.name}
-                    </td>
-                    <td className="px-1 py-[2.5px] text-gray-700 break-words">
-                      {item.employee.company} • {item.employee.setor}
-                    </td>
-                    <td className="px-1 py-[2.5px] text-center font-bold text-gray-700">
-                      {SITUATION_SHORT_LABEL[sit] || sit}
-                    </td>
-                    <td className="px-1 py-[2.5px] font-semibold text-gray-900 break-words">
-                      {COURSE_NAME_MAP[item.courseId] || item.courseId}
-                    </td>
-                    <td className="px-1 py-[2.5px] text-center font-bold text-gray-800 whitespace-nowrap">
-                      {formatDateBR(item.record.expiryDate)}
-                    </td>
-                    <td className={`px-1 py-[2.5px] text-center font-black uppercase whitespace-nowrap ${statusColor}`}>
-                      {STATUS_SHORT_LABEL[st] || st}
-                    </td>
-                  </tr>
-                );
-              }) : (
-                <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-gray-500 font-bold uppercase text-[9px]">
-                    Nenhum registro encontrado para os filtros aplicados
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-
-          <div className="mt-2 pt-1.5 border-t border-gray-300 flex justify-between text-[7.5px] font-bold text-gray-500 uppercase">
-            <span>ControlSST • Sistema de Gestão Normativa SST</span>
-            <span>Total Impresso: {reportData.length} registros</span>
+          <div className="flex justify-between items-center gap-4 mt-1 text-[8px] leading-tight">
+            <p className="font-semibold text-gray-700 truncate max-w-[68%]">
+              <span className="font-black uppercase text-gray-900">Filtros:</span> {activeFiltersSummary}
+            </p>
+            <p className="font-bold text-gray-900 whitespace-nowrap">
+              Colabs: {stats.uniqueEmployees} | Reg: {stats.totalRecords} |{' '}
+              <span className="text-emerald-800">Vál: {stats.valid}</span> |{' '}
+              <span className="text-amber-700">Al: {stats.expiring}</span> |{' '}
+              <span className="text-red-700">Venc: {stats.expired}</span>
+            </p>
           </div>
         </div>
-      )}
+
+        {/* Tabela Ultra-Compacta A4 (~45 linhas por página, cabeçalho repetido em toda folha) */}
+        <table className="w-full table-fixed border-collapse text-[8.5px] leading-[1.15]">
+          <thead className="bg-gray-100 text-gray-900 border-y border-gray-800 font-black uppercase text-[7.5px]">
+            <tr>
+              <th className="w-[8%] px-1 py-1 text-left">RE</th>
+              <th className="w-[24%] px-1 py-1 text-left">Colaborador</th>
+              <th className="w-[21%] px-1 py-1 text-left">Empresa / Setor</th>
+              <th className="w-[6%] px-1 py-1 text-center">Sit.</th>
+              <th className="w-[23%] px-1 py-1 text-left">Treinamento / NR</th>
+              <th className="w-[9%] px-1 py-1 text-center">Vencim.</th>
+              <th className="w-[9%] px-1 py-1 text-center">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {reportData.length > 0 ? reportData.map((item, idx) => {
+              const st = item.record.status as TrainingStatus;
+              const sit = item.employee.situation as EmployeeSituation;
+              const statusColor =
+                st === 'VALID' ? 'text-emerald-800' :
+                st === 'EXPIRING' ? 'text-amber-700' :
+                st === 'EXPIRED' ? 'text-red-700' :
+                'text-gray-500';
+
+              return (
+                <tr
+                  key={`${item.employee.id}-${item.courseId}-${idx}`}
+                  className={`border-b border-gray-200 ${idx % 2 === 1 ? 'bg-gray-50' : 'bg-white'}`}
+                >
+                  <td className="px-1 py-[2.5px] font-bold text-gray-700 truncate">
+                    {item.employee.registration}
+                  </td>
+                  <td className="px-1 py-[2.5px] font-bold text-gray-900 uppercase break-words">
+                    {item.employee.name}
+                  </td>
+                  <td className="px-1 py-[2.5px] text-gray-700 break-words">
+                    {item.employee.company} • {item.employee.setor}
+                  </td>
+                  <td className="px-1 py-[2.5px] text-center font-bold text-gray-700">
+                    {SITUATION_SHORT_LABEL[sit] || sit}
+                  </td>
+                  <td className="px-1 py-[2.5px] font-semibold text-gray-900 break-words">
+                    {COURSE_NAME_MAP[item.courseId] || item.courseId}
+                  </td>
+                  <td className="px-1 py-[2.5px] text-center font-bold text-gray-800 whitespace-nowrap">
+                    {formatDateBR(item.record.expiryDate)}
+                  </td>
+                  <td className={`px-1 py-[2.5px] text-center font-black uppercase whitespace-nowrap ${statusColor}`}>
+                    {STATUS_SHORT_LABEL[st] || st}
+                  </td>
+                </tr>
+              );
+            }) : (
+              <tr>
+                <td colSpan={7} className="px-4 py-8 text-center text-gray-500 font-bold uppercase text-[9px]">
+                  Nenhum registro encontrado para os filtros aplicados
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+
+        <div className="mt-2 pt-1.5 border-t border-gray-300 flex justify-between text-[7.5px] font-bold text-gray-500 uppercase">
+          <span>ControlSST • Sistema de Gestão Normativa SST</span>
+          <span>Total Impresso: {reportData.length} registros</span>
+        </div>
+      </div>
     </div>
   );
 };
