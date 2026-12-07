@@ -1,10 +1,22 @@
-
-import { Employee, AdminProfile, CompanyProfile } from '../types';
+import {
+  Employee,
+  AdminProfile,
+  CompanyProfile,
+  SyncTelemetry,
+  SyncQueueItem,
+  SyncState,
+  TrainingRecord
+} from '../types';
 import { supabase } from './supabase';
+import { NR_COURSES } from '../constants';
 import { formatEmployeeData, calculateTrainingStatus, getExpiryDate, parseFlexibleDate } from '../utils/calculations';
 
 const DEFAULT_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbyazZ7cte9PaYLtBnlPNm62UvRjzRttAQsWxsb0vaQI6J_jZ37lgwJ4lxsFp5Do8M8c/exec';
 const LOCAL_STORAGE_CACHE_KEY = 'sst_employees_cache_v2';
+const SYNC_QUEUE_STORAGE_KEY = 'sst_sync_queue_v1';
+const EMP_META_STORAGE_KEY = 'sst_emp_meta_v1';
+const IDB_NAME = 'ControlSST_OfflineDB';
+const IDB_VERSION = 1;
 
 const DEFAULT_ADMIN: AdminProfile = {
   username: 'Bruno',
@@ -20,35 +32,139 @@ const DEFAULT_COMPANY: CompanyProfile = {
   footerText: 'Relatório Gerencial de Conformidade Normativa'
 };
 
-const normalizeEmployee = (emp: any): Employee => {
-  const trainings: Record<string, any> = (emp?.trainings && typeof emp.trainings === 'object') 
-    ? { ...emp.trainings } 
-    : {};
+// ---------------- IndexedDB Helper (Safari/Chrome Mobile Safe) ----------------
+const openDB = (): Promise<IDBDatabase | null> => {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const request = window.indexedDB.open(IDB_NAME, IDB_VERSION);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('kv')) {
+          db.createObjectStore('kv');
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+};
 
-  // Mapeamento e retrocompatibilidade para NR23QC (Queima Controlada)
-  if (!trainings['NR23QC']) {
-    const qcVal = trainings['NR23 QUEIMA CONTROLADA'] || trainings['NR23_QC'] || trainings['QUEIMA CONTROLADA'] || trainings['NR 23 - QUEIMA CONTROLADA'];
-    if (qcVal) trainings['NR23QC'] = { ...qcVal, courseId: 'NR23QC' };
+const idbSet = async (key: string, value: any): Promise<void> => {
+  const db = await openDB();
+  if (!db) return;
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // Fallback silencioso para localStorage
+  } finally {
+    db.close();
+  }
+};
+
+const idbGet = async <T = any>(key: string): Promise<T | null> => {
+  const db = await openDB();
+  if (!db) return null;
+  try {
+    return await new Promise<T | null>((resolve) => {
+      const tx = db.transaction('kv', 'readonly');
+      const req = tx.objectStore('kv').get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+};
+
+// ---------------- Local Metadata Store ----------------
+interface EmployeeMeta {
+  rowNumber?: string | number;
+  situation?: Employee['situation'];
+  cipaBrigadaRole?: Employee['cipaBrigadaRole'];
+  updatedAt?: string;
+}
+
+const getMetaMap = (): Record<string, EmployeeMeta> => {
+  try {
+    const raw = localStorage.getItem(EMP_META_STORAGE_KEY);
+    if (raw) return JSON.parse(raw) || {};
+  } catch {
+    // ignore
+  }
+  return {};
+};
+
+const saveMetaMap = (employees: Employee[]) => {
+  try {
+    const current = getMetaMap();
+    employees.forEach(e => {
+      current[e.id] = {
+        rowNumber: e.rowNumber,
+        situation: e.situation,
+        cipaBrigadaRole: e.cipaBrigadaRole,
+        updatedAt: e.updatedAt || current[e.id]?.updatedAt
+      };
+    });
+    localStorage.setItem(EMP_META_STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // ignore quota error
+  }
+};
+
+// ---------------- Normalization & Backward Compatibility ----------------
+const normalizeEmployee = (emp: any, idx = 0): Employee => {
+  const rawTrainings: Record<string, any> =
+    emp?.trainings && typeof emp.trainings === 'object' ? { ...emp.trainings } : {};
+
+  // Limpa possível chave técnica antiga
+  delete rawTrainings._meta;
+
+  // Retrocompatibilidade para NR23QC
+  if (!rawTrainings['NR23QC']) {
+    const qcVal =
+      rawTrainings['NR23 QUEIMA CONTROLADA'] ||
+      rawTrainings['NR23_QC'] ||
+      rawTrainings['QUEIMA CONTROLADA'] ||
+      rawTrainings['NR 23 - QUEIMA CONTROLADA'];
+    if (qcVal) rawTrainings['NR23QC'] = { ...qcVal, courseId: 'NR23QC' };
   }
 
-  // Mapeamento e retrocompatibilidade para NR23MEC (Mecanizada)
-  if (!trainings['NR23MEC']) {
-    const mecVal = trainings['NR23 MECANIZADA'] || trainings['NR23_MEC'] || trainings['MECANIZADA'] || trainings['NR 23 - MECANIZADA'];
-    if (mecVal) trainings['NR23MEC'] = { ...mecVal, courseId: 'NR23MEC' };
+  // Retrocompatibilidade para NR23MEC
+  if (!rawTrainings['NR23MEC']) {
+    const mecVal =
+      rawTrainings['NR23 MECANIZADA'] ||
+      rawTrainings['NR23_MEC'] ||
+      rawTrainings['MECANIZADA'] ||
+      rawTrainings['NR 23 - MECANIZADA'];
+    if (mecVal) rawTrainings['NR23MEC'] = { ...mecVal, courseId: 'NR23MEC' };
   }
 
-  // Mapeamento e retrocompatibilidade para GUINDAUTO (Caminhão Guindauto)
-  if (!trainings['GUINDAUTO']) {
+  // Retrocompatibilidade para GUINDAUTO
+  if (!rawTrainings['GUINDAUTO']) {
     const guindVal =
-      trainings['CAMINHAO GUINDAUTO'] ||
-      trainings['CAMINHÃO GUINDAUTO'] ||
-      trainings['CAMINHAOGUINDAUTO'] ||
-      trainings['CAMINHAO_GUINDAUTO'] ||
-      trainings['CURSO DE CAMINHAO GUINDAUTO'] ||
-      trainings['CURSO DE CAMINHÃO GUINDAUTO'];
+      rawTrainings['CAMINHAO GUINDAUTO'] ||
+      rawTrainings['CAMINHÃO GUINDAUTO'] ||
+      rawTrainings['CAMINHAOGUINDAUTO'] ||
+      rawTrainings['CAMINHAO_GUINDAUTO'] ||
+      rawTrainings['CURSO DE CAMINHAO GUINDAUTO'] ||
+      rawTrainings['CURSO DE CAMINHÃO GUINDAUTO'];
 
     if (guindVal && typeof guindVal === 'object') {
-      trainings['GUINDAUTO'] = { ...guindVal, courseId: 'GUINDAUTO' };
+      rawTrainings['GUINDAUTO'] = { ...guindVal, courseId: 'GUINDAUTO' };
     } else {
       const rawColVal =
         guindVal ??
@@ -62,11 +178,11 @@ const normalizeEmployee = (emp: any): Employee => {
 
       if (rawColVal !== undefined && rawColVal !== null && rawColVal !== '') {
         if (typeof rawColVal === 'object' && rawColVal.status) {
-          trainings['GUINDAUTO'] = { ...rawColVal, courseId: 'GUINDAUTO' };
+          rawTrainings['GUINDAUTO'] = { ...rawColVal, courseId: 'GUINDAUTO' };
         } else {
           const completionStr = String(rawColVal);
           const parsedDate = parseFlexibleDate(completionStr);
-          trainings['GUINDAUTO'] = {
+          rawTrainings['GUINDAUTO'] = {
             courseId: 'GUINDAUTO',
             completionDate: parsedDate ? parsedDate.toISOString().split('T')[0] : undefined,
             expiryDate: getExpiryDate(completionStr, 1),
@@ -77,86 +193,601 @@ const normalizeEmployee = (emp: any): Employee => {
     }
   }
 
+  // Retrocompatibilidade para ATR e CAMINHAO
+  const mapColumnFallback = (courseId: string, keys: string[], validityYears: number | null) => {
+    if (rawTrainings[courseId]) return;
+    for (const key of keys) {
+      const val = rawTrainings[key] ?? emp?.[key];
+      if (val !== undefined && val !== null && val !== '') {
+        if (typeof val === 'object' && val.status) {
+          rawTrainings[courseId] = { ...val, courseId };
+          return;
+        }
+        const completionStr = String(val);
+        const parsedDate = parseFlexibleDate(completionStr);
+        rawTrainings[courseId] = {
+          courseId,
+          completionDate: parsedDate ? parsedDate.toISOString().split('T')[0] : undefined,
+          expiryDate: getExpiryDate(completionStr, validityYears),
+          status: calculateTrainingStatus(completionStr, validityYears)
+        };
+        return;
+      }
+    }
+  };
+
+  mapColumnFallback('ATR', ['ATR', 'atr', 'CURSO ATR', 'CURSO_ATR'], 1);
+  mapColumnFallback('CAMINHAO', ['CAMINHAO', 'CAMINHÃO', 'caminhao', 'CURSO DE CAMINHAO'], 1);
+
+  // Garante todos os cursos oficiais presentes no dicionário trainings
+  const normalizedTrainings: Record<string, TrainingRecord> = {};
+  for (const course of NR_COURSES) {
+    const existing = rawTrainings[course.id];
+    if (existing && typeof existing === 'object') {
+      const completionDate = existing.completionDate;
+      normalizedTrainings[course.id] = {
+        courseId: course.id,
+        completionDate,
+        expiryDate: completionDate
+          ? existing.expiryDate || getExpiryDate(completionDate, course.validityYears)
+          : existing.expiryDate,
+        status: completionDate
+          ? calculateTrainingStatus(completionDate, course.validityYears)
+          : existing.status || 'NOT_TRAINED'
+      };
+    } else {
+      normalizedTrainings[course.id] = {
+        courseId: course.id,
+        status: 'NOT_TRAINED'
+      };
+    }
+  }
+
+  // Preserva cursos extras legados (ex: NR31 caso exista em registros antigos)
+  Object.entries(rawTrainings).forEach(([cid, rec]) => {
+    if (!normalizedTrainings[cid] && rec && typeof rec === 'object' && rec.status) {
+      normalizedTrainings[cid] = { ...rec, courseId: cid };
+    }
+  });
+
+  const id = String(emp?.id || `emp-${Math.random().toString(36).substring(2, 9)}`);
+  const metaMap = getMetaMap();
+  const meta = metaMap[id];
+
   return {
-    id: String(emp?.id || `emp-${Math.random().toString(36).substring(2, 9)}`),
+    id,
+    rowNumber: emp?.rowNumber ?? meta?.rowNumber ?? idx + 1,
     name: String(emp?.name || 'Sem Nome'),
     registration: String(emp?.registration || '-'),
     role: String(emp?.role || '-'),
     setor: String(emp?.setor || 'Geral'),
     company: String(emp?.company || 'Empresa Padrão'),
-    situation: emp?.situation || 'ATIVO',
+    situation: emp?.situation || meta?.situation || 'ATIVO',
+    cipaBrigadaRole: emp?.cipaBrigadaRole || meta?.cipaBrigadaRole,
     photoUrl: emp?.photoUrl || undefined,
-    trainings
+    updatedAt: emp?.updatedAt || meta?.updatedAt,
+    trainings: normalizedTrainings
   };
 };
 
+// ---------------- Timeout & Supabase Resilient Helpers ----------------
+const withTimeout = async <T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout (${label})`)), ms);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+const toSupabaseFullPayload = (emp: Employee) => ({
+  id: emp.id,
+  name: emp.name,
+  registration: emp.registration,
+  role: emp.role,
+  setor: emp.setor,
+  company: emp.company,
+  situation: emp.situation || 'ATIVO',
+  photoUrl: emp.photoUrl || null,
+  updatedAt: emp.updatedAt || new Date().toISOString(),
+  trainings: emp.trainings
+});
+
+const toSupabaseLegacyPayload = (emp: Employee) => ({
+  id: emp.id,
+  name: emp.name,
+  registration: emp.registration,
+  role: emp.role,
+  setor: emp.setor,
+  company: emp.company,
+  photoUrl: emp.photoUrl || null,
+  trainings: emp.trainings
+});
+
+const upsertSupabaseChunk = async (chunk: Employee[], timeoutMs = 6500): Promise<void> => {
+  const fullRows = chunk.map(toSupabaseFullPayload);
+  const res = await withTimeout(
+    supabase.from('employees').upsert(fullRows, { onConflict: 'id' }),
+    timeoutMs,
+    'supabase upsert'
+  );
+
+  if (res.error) {
+    const msg = `${res.error.code || ''} ${res.error.message || ''}`.toLowerCase();
+    // Se a tabela remota ainda não tiver as colunas situation/updatedAt, faz fallback seguro sem quebrar a sincronia
+    if (msg.includes('column') || msg.includes('pgrst204') || msg.includes('schema cache')) {
+      const legacyRows = chunk.map(toSupabaseLegacyPayload);
+      const fallbackRes = await withTimeout(
+        supabase.from('employees').upsert(legacyRows, { onConflict: 'id' }),
+        timeoutMs,
+        'supabase legacy upsert'
+      );
+      if (fallbackRes.error) {
+        throw new Error(fallbackRes.error.message || 'Falha no upsert Supabase');
+      }
+      return;
+    }
+    throw new Error(res.error.message || 'Falha no upsert Supabase');
+  }
+};
+
+// ---------------- Offline Sync Queue & Telemetry Engine ----------------
+type TelemetryListener = (telemetry: SyncTelemetry) => void;
+const listeners = new Set<TelemetryListener>();
+
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let isFlushingQueue = false;
+let autoSyncStarted = false;
+let globalOnDataCallback: ((employees: Employee[]) => void) | null = null;
+
+const isBrowserOnline = (): boolean => {
+  if (typeof navigator === 'undefined') return true;
+  return navigator.onLine !== false;
+};
+
+const readQueue = (): SyncQueueItem[] => {
+  try {
+    const raw = localStorage.getItem(SYNC_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeQueue = (queue: SyncQueueItem[]): void => {
+  try {
+    localStorage.setItem(SYNC_QUEUE_STORAGE_KEY, JSON.stringify(queue));
+  } catch {
+    // ignore storage quota errors
+  }
+  idbSet(SYNC_QUEUE_STORAGE_KEY, queue).catch(() => {});
+};
+
+let currentTelemetry: SyncTelemetry = {
+  state: isBrowserOnline() ? 'synced' : 'offline',
+  pendingCount: readQueue().reduce((acc, q) => acc + q.employees.length, 0),
+  lastSync: typeof localStorage !== 'undefined' ? localStorage.getItem('last_sync_timestamp') : null,
+  nextRetryAt: null
+};
+
+const emitTelemetry = (partial?: Partial<SyncTelemetry>) => {
+  const queue = readQueue();
+  const pendingCount = queue.reduce((acc, item) => acc + item.employees.length, 0);
+  const online = isBrowserOnline();
+
+  let nextState: SyncState = partial?.state ?? currentTelemetry.state;
+  if (!online) {
+    nextState = 'offline';
+  } else if (isFlushingQueue) {
+    nextState = 'syncing';
+  } else if (pendingCount === 0 && nextState !== 'error') {
+    nextState = 'synced';
+  }
+
+  currentTelemetry = {
+    ...currentTelemetry,
+    ...partial,
+    state: nextState,
+    pendingCount,
+    lastSync: StorageService.getLastSyncTime()
+  };
+
+  listeners.forEach(cb => {
+    try {
+      cb(currentTelemetry);
+    } catch {
+      // ignore listener errors
+    }
+  });
+};
+
+const enqueueMutation = (type: 'UPSERT_EMPLOYEE' | 'UPSERT_BATCH', employees: Employee[], errorMsg?: string) => {
+  const queue = readQueue();
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+
+  if (type === 'UPSERT_EMPLOYEE' && employees.length === 1) {
+    const targetId = employees[0].id;
+    // Remove duplicatas antigas para o mesmo colaborador (Last-Write-Wins local)
+    const filtered = queue.filter(item => !(item.type === 'UPSERT_EMPLOYEE' && item.employees[0]?.id === targetId));
+    filtered.push({
+      queueId: `q-${targetId}-${nowMs}`,
+      type: 'UPSERT_EMPLOYEE',
+      employees,
+      updatedAt: nowIso,
+      retryCount: 0,
+      nextRetryAt: nowMs,
+      lastError: errorMsg
+    });
+    writeQueue(filtered);
+  } else {
+    // Substitui lote pendente anterior para evitar acumular snapshots grandes
+    const filtered = queue.filter(item => item.type !== 'UPSERT_BATCH');
+    filtered.push({
+      queueId: `batch-${nowMs}`,
+      type: 'UPSERT_BATCH',
+      employees,
+      updatedAt: nowIso,
+      retryCount: 0,
+      nextRetryAt: nowMs,
+      lastError: errorMsg
+    });
+    writeQueue(filtered);
+  }
+
+  emitTelemetry({
+    state: isBrowserOnline() ? 'error' : 'offline',
+    lastError: errorMsg
+  });
+};
+
+const scheduleRetry = (delayMs: number) => {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  if (!isBrowserOnline()) return;
+
+  const nextRetryAt = Date.now() + delayMs;
+  emitTelemetry({ nextRetryAt });
+
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    StorageService.flushSyncQueue().catch(() => {});
+  }, delayMs);
+};
+
+// ---------------- Conflict Resolution (Timestamp / Last-Write-Wins Merge) ----------------
+const getPendingEmployeeMap = (): Map<string, Employee> => {
+  const map = new Map<string, Employee>();
+  const queue = readQueue();
+  for (const item of queue) {
+    for (const emp of item.employees) {
+      map.set(emp.id, emp);
+    }
+  }
+  return map;
+};
+
+const toMs = (iso?: string): number => {
+  if (!iso) return 0;
+  const t = Date.parse(iso);
+  return isNaN(t) ? 0 : t;
+};
+
+const mergeEmployeesWithConflictResolution = (
+  remoteList: Employee[],
+  localList: Employee[],
+  source: 'supabase' | 'sheets'
+): Employee[] => {
+  const pendingMap = getPendingEmployeeMap();
+  const localMap = new Map<string, Employee>();
+  localList.forEach(e => localMap.set(e.id, e));
+
+  const mergedMap = new Map<string, Employee>();
+
+  for (const remote of remoteList) {
+    const pending = pendingMap.get(remote.id);
+    if (pending) {
+      // Alterações pendentes na fila offline sempre têm prioridade até confirmarem envio
+      mergedMap.set(remote.id, pending);
+      continue;
+    }
+
+    const local = localMap.get(remote.id);
+    if (!local) {
+      mergedMap.set(remote.id, remote);
+      continue;
+    }
+
+    if (source === 'supabase') {
+      const localTs = toMs(local.updatedAt);
+      const remoteTs = toMs(remote.updatedAt);
+      if (localTs > remoteTs && remoteTs > 0) {
+        mergedMap.set(remote.id, local);
+      } else {
+        mergedMap.set(remote.id, {
+          ...remote,
+          rowNumber: remote.rowNumber ?? local.rowNumber,
+          cipaBrigadaRole: remote.cipaBrigadaRole ?? local.cipaBrigadaRole
+        });
+      }
+    } else {
+      // Para Google Sheets (planilha fonte), preserva edições locais manuais mais recentes por curso se houver conflito
+      const lastManualEditMs = Number(localStorage.getItem('sst_last_manual_edit_ms') || '0');
+      const lastSheetsMs = Number(localStorage.getItem('sst_last_sheets_sync_ms') || '0');
+      if (local.updatedAt && toMs(local.updatedAt) > lastSheetsMs && lastManualEditMs > lastSheetsMs) {
+        const mergedTrainings: Record<string, TrainingRecord> = { ...remote.trainings };
+        Object.entries(local.trainings || {}).forEach(([cid, localRec]) => {
+          const remoteRec = mergedTrainings[cid];
+          const localDateMs = localRec?.completionDate ? Date.parse(localRec.completionDate) : 0;
+          const remoteDateMs = remoteRec?.completionDate ? Date.parse(remoteRec.completionDate) : 0;
+          if (localDateMs > remoteDateMs) {
+            mergedTrainings[cid] = localRec;
+          }
+        });
+        mergedMap.set(remote.id, {
+          ...remote,
+          cipaBrigadaRole: local.cipaBrigadaRole ?? remote.cipaBrigadaRole,
+          trainings: mergedTrainings
+        });
+      } else {
+        mergedMap.set(remote.id, {
+          ...remote,
+          cipaBrigadaRole: local.cipaBrigadaRole ?? remote.cipaBrigadaRole
+        });
+      }
+    }
+  }
+
+  // Garante que colaboradores criados offline (ainda na fila) não desapareçam durante sync remoto
+  pendingMap.forEach((pendingEmp, id) => {
+    if (!mergedMap.has(id)) {
+      mergedMap.set(id, pendingEmp);
+    }
+  });
+
+  return Array.from(mergedMap.values());
+};
+
+// ---------------- Public StorageService API ----------------
 export const StorageService = {
+  subscribeSyncStatus(listener: TelemetryListener): () => void {
+    listeners.add(listener);
+    listener(currentTelemetry);
+    return () => {
+      listeners.delete(listener);
+    };
+  },
+
+  getSyncTelemetry(): SyncTelemetry {
+    return currentTelemetry;
+  },
+
+  initSyncEngine(onEmployeesUpdated?: (data: Employee[]) => void): () => void {
+    if (onEmployeesUpdated) {
+      globalOnDataCallback = onEmployeesUpdated;
+    }
+
+    // Restaura fila/cache do IndexedDB caso localStorage esteja vazio (ex: limpeza parcial no mobile)
+    Promise.all([
+      idbGet<SyncQueueItem[]>(SYNC_QUEUE_STORAGE_KEY),
+      idbGet<Employee[]>(LOCAL_STORAGE_CACHE_KEY)
+    ])
+      .then(([idbQueue, idbCache]) => {
+        if (Array.isArray(idbQueue) && idbQueue.length > 0 && readQueue().length === 0) {
+          writeQueue(idbQueue);
+        }
+        if (Array.isArray(idbCache) && idbCache.length > 0 && this.getCachedEmployees().length === 0) {
+          this.setCachedEmployees(idbCache.map((e, i) => normalizeEmployee(e, i)));
+          if (globalOnDataCallback) globalOnDataCallback(this.getCachedEmployees());
+        }
+        emitTelemetry();
+        if (isBrowserOnline() && readQueue().length > 0) {
+          this.flushSyncQueue().catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    if (autoSyncStarted || typeof window === 'undefined') {
+      return () => {};
+    }
+    autoSyncStarted = true;
+
+    const handleOnline = () => {
+      emitTelemetry({ state: readQueue().length > 0 ? 'syncing' : 'synced', lastError: undefined });
+      this.flushSyncQueue().then((flushed) => {
+        if (flushed && globalOnDataCallback) {
+          globalOnDataCallback(this.getCachedEmployees());
+        }
+      }).catch(() => {});
+    };
+
+    const handleOffline = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      emitTelemetry({ state: 'offline', nextRetryAt: null });
+    };
+
+    const handleResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (isBrowserOnline() && readQueue().length > 0) {
+        this.flushSyncQueue().catch(() => {});
+      } else {
+        emitTelemetry();
+      }
+    };
+
+    const handlePageHide = () => {
+      // Persiste estado atual no IndexedDB antes de suspensão em segundo plano no iOS/Android
+      const cache = this.getCachedEmployees();
+      if (cache.length > 0) idbSet(LOCAL_STORAGE_CACHE_KEY, cache).catch(() => {});
+      const q = readQueue();
+      if (q.length > 0) idbSet(SYNC_QUEUE_STORAGE_KEY, q).catch(() => {});
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleResume);
+
+    // Tenta esvaziar pendências logo na abertura se estiver online
+    if (isBrowserOnline() && readQueue().length > 0) {
+      this.flushSyncQueue().catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleResume);
+      autoSyncStarted = false;
+    };
+  },
+
+  async flushSyncQueue(): Promise<boolean> {
+    if (isFlushingQueue) return false;
+    const queue = readQueue();
+    if (queue.length === 0) {
+      emitTelemetry({ state: isBrowserOnline() ? 'synced' : 'offline', lastError: undefined, nextRetryAt: null });
+      return true;
+    }
+
+    if (!isBrowserOnline()) {
+      emitTelemetry({ state: 'offline' });
+      return false;
+    }
+
+    isFlushingQueue = true;
+    emitTelemetry({ state: 'syncing', lastError: undefined });
+
+    const remaining: SyncQueueItem[] = [];
+    let anyError: string | undefined;
+
+    for (let i = 0; i < queue.length; i++) {
+      const item = queue[i];
+      try {
+        const CHUNK_SIZE = 100;
+        for (let start = 0; start < item.employees.length; start += CHUNK_SIZE) {
+          const chunk = item.employees.slice(start, start + CHUNK_SIZE);
+          await upsertSupabaseChunk(chunk, 7000);
+        }
+      } catch (err: any) {
+        const message = err?.message || 'Falha de conexão com o banco';
+        anyError = message;
+        const nextRetryCount = item.retryCount + 1;
+        const backoffMs = Math.min(45000, 1500 * Math.pow(2, Math.min(nextRetryCount, 5))) + Math.round(Math.random() * 500);
+        remaining.push({
+          ...item,
+          retryCount: nextRetryCount,
+          nextRetryAt: Date.now() + backoffMs,
+          lastError: message
+        });
+      }
+    }
+
+    writeQueue(remaining);
+    isFlushingQueue = false;
+
+    if (remaining.length === 0) {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      this.setLastSyncTime();
+      emitTelemetry({ state: 'synced', lastError: undefined, nextRetryAt: null });
+      return true;
+    }
+
+    const minWait = Math.max(1500, Math.min(...remaining.map(r => r.nextRetryAt - Date.now())));
+    emitTelemetry({
+      state: isBrowserOnline() ? 'error' : 'offline',
+      lastError: anyError
+    });
+    if (isBrowserOnline()) {
+      scheduleRetry(minWait);
+    }
+    return false;
+  },
+
   getCachedEmployees(): Employee[] {
     try {
       const raw = localStorage.getItem(LOCAL_STORAGE_CACHE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map(normalizeEmployee);
+          return parsed.map((e, i) => normalizeEmployee(e, i));
         }
       }
     } catch (e) {
-      console.warn("Falha ao ler cache local de colaboradores", e);
+      console.warn('Falha ao ler cache local de colaboradores', e);
     }
     return [];
   },
 
   setCachedEmployees(data: Employee[]): void {
     try {
+      saveMetaMap(data);
       localStorage.setItem(LOCAL_STORAGE_CACHE_KEY, JSON.stringify(data));
+      idbSet(LOCAL_STORAGE_CACHE_KEY, data).catch(() => {});
     } catch (e) {
-      console.warn("Falha ao salvar cache local de colaboradores", e);
+      console.warn('Falha ao salvar cache local de colaboradores', e);
     }
   },
 
-  async getAppSettings(): Promise<{ company: CompanyProfile, admin: AdminProfile }> {
+  async getAppSettings(): Promise<{ company: CompanyProfile; admin: AdminProfile }> {
     try {
-      // Timeout de 3s para não travar a inicialização
-      const timeoutPromise = new Promise<{ data: null, error: any }>((_, reject) => 
-        setTimeout(() => reject(new Error("Timeout settings")), 3000)
+      const { data, error } = await withTimeout(
+        supabase.from('app_settings').select('*'),
+        3500,
+        'app_settings'
       );
-
-      const fetchPromise = supabase.from('app_settings').select('*');
-      const { data, error } = await Promise.race([fetchPromise, timeoutPromise]) as any;
 
       if (error) return { company: DEFAULT_COMPANY, admin: DEFAULT_ADMIN };
       const company = data?.find((i: any) => i.key === 'company_profile')?.value || DEFAULT_COMPANY;
       const admin = data?.find((i: any) => i.key === 'admin_profile')?.value || DEFAULT_ADMIN;
       return { company, admin };
-    } catch (e) {
+    } catch {
       return { company: DEFAULT_COMPANY, admin: DEFAULT_ADMIN };
     }
   },
 
   async updateAppSetting(key: 'company_profile' | 'admin_profile', value: any) {
     try {
-      await supabase.from('app_settings').upsert({ key, value });
-    } catch (e) {
-      console.warn("Não foi possível salvar configuração no Supabase.");
+      await withTimeout(supabase.from('app_settings').upsert({ key, value }), 4000, 'updateAppSetting');
+    } catch {
+      console.warn('Não foi possível salvar configuração no Supabase.');
     }
   },
 
-  async fetchFromSupabase(timeoutMs = 3500): Promise<Employee[]> {
+  async fetchFromSupabase(timeoutMs = 4500): Promise<Employee[]> {
+    if (!isBrowserOnline()) return [];
     try {
-      const timeoutPromise = new Promise<{ data: null, error: any }>((_, reject) => 
-        setTimeout(() => reject(new Error("Timeout Supabase")), timeoutMs)
+      const { data, error } = await withTimeout(
+        supabase.from('employees').select('*').order('name'),
+        timeoutMs,
+        'supabase select'
       );
 
-      const queryPromise = supabase.from('employees').select('*').order('name');
-      const { data, error } = await Promise.race([queryPromise, timeoutPromise]) as any;
-
       if (!error && Array.isArray(data) && data.length > 0) {
-        const normalized = data.map(normalizeEmployee);
-        this.setCachedEmployees(normalized);
-        return normalized;
+        const remoteNormalized = data.map((e, i) => normalizeEmployee(e, i));
+        const merged = mergeEmployeesWithConflictResolution(remoteNormalized, this.getCachedEmployees(), 'supabase');
+        this.setCachedEmployees(merged);
+        return merged;
       }
-    } catch (e) {
-      console.warn("Supabase falhou ou atingiu timeout");
+    } catch {
+      console.warn('Supabase falhou ou atingiu timeout');
     }
     return [];
   },
@@ -164,39 +795,50 @@ export const StorageService = {
   async getEmployees(onBackgroundUpdate?: (data: Employee[]) => void): Promise<Employee[]> {
     const cached = this.getCachedEmployees();
 
-    // Executa Supabase e Sheets em paralelo para não bloquear esperando 6s do Sheets antes do banco
-    const supaPromise = this.fetchFromSupabase(3500);
-    const sheetsPromise = this.fetchDirectlyFromSheets(6000);
+    if (!isBrowserOnline()) {
+      emitTelemetry({ state: 'offline' });
+      return cached;
+    }
 
-    // Tenta responder com o que chegar primeiro com dados válidos (Supabase geralmente <300ms)
+    // Primeiro envia alterações pendentes da fila offline para evitar perder edições entre dispositivos
+    if (readQueue().length > 0) {
+      await this.flushSyncQueue();
+    }
+
+    const supaPromise = this.fetchFromSupabase(4500);
+    const sheetsPromise = this.fetchDirectlyFromSheets(7500);
+
     const fastSupa = await supaPromise;
     if (fastSupa.length > 0) {
-      // Atualiza em segundo plano caso o Sheets retorne dados atualizados
-      sheetsPromise.then((sheetsData) => {
-        if (sheetsData.length > 0) {
-          this.setCachedEmployees(sheetsData);
-          this.saveEmployees(sheetsData).catch(() => {});
-          if (onBackgroundUpdate) onBackgroundUpdate(sheetsData);
-        }
-      }).catch(() => {});
+      sheetsPromise
+        .then((sheetsData) => {
+          if (sheetsData.length > 0) {
+            const merged = mergeEmployeesWithConflictResolution(sheetsData, this.getCachedEmployees(), 'sheets');
+            this.setCachedEmployees(merged);
+            localStorage.setItem('sst_last_sheets_sync_ms', String(Date.now()));
+            this.saveEmployees(merged).catch(() => {});
+            if (onBackgroundUpdate) onBackgroundUpdate(merged);
+          }
+        })
+        .catch(() => {});
+      emitTelemetry({ state: readQueue().length === 0 ? 'synced' : 'error' });
       return fastSupa;
     }
 
     const sheetsData = await sheetsPromise;
     if (sheetsData.length > 0) {
-      this.setCachedEmployees(sheetsData);
-      this.saveEmployees(sheetsData).catch(() => {});
-      return sheetsData;
+      const merged = mergeEmployeesWithConflictResolution(sheetsData, cached, 'sheets');
+      this.setCachedEmployees(merged);
+      localStorage.setItem('sst_last_sheets_sync_ms', String(Date.now()));
+      this.saveEmployees(merged).catch(() => {});
+      return merged;
     }
 
-    if (cached.length > 0) {
-      return cached;
-    }
-
-    return [];
+    return cached;
   },
 
-  async fetchDirectlyFromSheets(timeoutMs = 6000): Promise<Employee[]> {
+  async fetchDirectlyFromSheets(timeoutMs = 7500): Promise<Employee[]> {
+    if (!isBrowserOnline()) return [];
     const url = this.getSheetsUrl();
     if (!url) return [];
 
@@ -204,9 +846,10 @@ export const StorageService = {
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetch(url, { 
-        method: 'GET', 
+      const response = await fetch(url, {
+        method: 'GET',
         redirect: 'follow',
+        cache: 'no-store',
         signal: controller.signal
       });
       clearTimeout(timeoutId);
@@ -215,81 +858,127 @@ export const StorageService = {
       const text = await response.text();
       const data = JSON.parse(text);
       if (Array.isArray(data)) {
-        const formatted = formatEmployeeData(data);
+        const formatted = formatEmployeeData(data).map((e, i) => normalizeEmployee(e, i));
         if (formatted.length > 0) {
-           this.setLastSyncTime();
+          this.setLastSyncTime();
         }
         return formatted;
       }
-    } catch (e) {
+    } catch {
       clearTimeout(timeoutId);
-      console.warn("Erro ou timeout no fetch do Sheets");
+      console.warn('Erro ou timeout no fetch do Sheets');
     }
     return [];
   },
 
   async saveEmployees(employees: Employee[]): Promise<void> {
     if (!employees.length) return;
-    const normalized = employees.map(normalizeEmployee);
+    const nowIso = new Date().toISOString();
+    const normalized = employees.map((e, i) =>
+      normalizeEmployee({ ...e, updatedAt: e.updatedAt || nowIso }, i)
+    );
     this.setCachedEmployees(normalized);
+
+    if (!isBrowserOnline()) {
+      enqueueMutation('UPSERT_BATCH', normalized, 'Dispositivo offline');
+      return;
+    }
+
+    emitTelemetry({ state: 'syncing', lastError: undefined });
     try {
-      // Upsert em lotes paralelos para evitar gargalos em planilhas grandes
-      const CHUNK_SIZE = 150;
-      const chunks: Employee[][] = [];
+      const CHUNK_SIZE = 100;
       for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
-        chunks.push(normalized.slice(i, i + CHUNK_SIZE));
+        const chunk = normalized.slice(i, i + CHUNK_SIZE);
+        await upsertSupabaseChunk(chunk, 7500);
       }
-      await Promise.all(
-        chunks.map(chunk => supabase.from('employees').upsert(chunk, { onConflict: 'id' }))
-      );
-    } catch (err) {
-      console.warn("Erro ao sincronizar com Supabase em segundo plano");
+      this.setLastSyncTime();
+      emitTelemetry({ state: readQueue().length === 0 ? 'synced' : 'error', lastError: undefined });
+    } catch (err: any) {
+      enqueueMutation('UPSERT_BATCH', normalized, err?.message || 'Erro ao enviar lote para o servidor');
+      scheduleRetry(3000);
     }
   },
 
   async updateEmployee(employee: Employee): Promise<void> {
-    const normalized = normalizeEmployee(employee);
-    // Atualiza cache local imediatamente
+    const nowIso = new Date().toISOString();
+    const normalized = normalizeEmployee({ ...employee, updatedAt: nowIso });
+    localStorage.setItem('sst_last_manual_edit_ms', String(Date.now()));
+
+    // Atualiza cache local imediatamente (Offline-First)
     const current = this.getCachedEmployees();
     const idx = current.findIndex(e => e.id === normalized.id);
-    let updated: Employee[];
-    if (idx >= 0) {
-      updated = [...current];
-      updated[idx] = normalized;
-    } else {
-      updated = [normalized, ...current];
-    }
+    const updated = idx >= 0
+      ? current.map((e, i) => (i === idx ? normalized : e))
+      : [normalized, ...current];
     this.setCachedEmployees(updated);
 
+    if (!isBrowserOnline()) {
+      enqueueMutation('UPSERT_EMPLOYEE', [normalized], 'Dispositivo offline');
+      return;
+    }
+
+    emitTelemetry({ state: 'syncing', lastError: undefined });
     try {
-      await supabase.from('employees').upsert(normalized);
-    } catch (e) {
-      console.warn("Salvo apenas no cache local.");
+      await upsertSupabaseChunk([normalized], 5500);
+      // Remove da fila se havia pendência antiga desse ID
+      const remaining = readQueue().filter(
+        item => !(item.type === 'UPSERT_EMPLOYEE' && item.employees[0]?.id === normalized.id)
+      );
+      writeQueue(remaining);
+      this.setLastSyncTime();
+      emitTelemetry({ state: remaining.length === 0 ? 'synced' : 'error', lastError: undefined });
+    } catch (err: any) {
+      enqueueMutation('UPSERT_EMPLOYEE', [normalized], err?.message || 'Oscilação de rede ao salvar');
+      scheduleRetry(2500);
     }
   },
 
-  async forceSync(): Promise<{ success: boolean; employees: Employee[]; source: 'sheets+supabase' | 'supabase' | 'cache'; durationMs: number }> {
+  async forceSync(): Promise<{
+    success: boolean;
+    employees: Employee[];
+    source: 'sheets+supabase' | 'supabase' | 'cache';
+    durationMs: number;
+  }> {
     const startTime = performance.now();
 
-    // Dispara Google Sheets e Supabase simultaneamente (elimina espera sequencial)
+    if (!isBrowserOnline()) {
+      emitTelemetry({ state: 'offline' });
+      const cached = this.getCachedEmployees();
+      return {
+        success: cached.length > 0,
+        employees: cached,
+        source: 'cache',
+        durationMs: Math.round(performance.now() - startTime)
+      };
+    }
+
+    emitTelemetry({ state: 'syncing', lastError: undefined });
+
+    // 1. Garante envio de alterações locais pendentes antes de puxar atualizações
+    if (readQueue().length > 0) {
+      await this.flushSyncQueue();
+    }
+
+    // 2. Dispara Google Sheets e Supabase em paralelo
     const [sheetsData, supaData] = await Promise.all([
-      this.fetchDirectlyFromSheets(7500),
-      this.fetchFromSupabase(3500)
+      this.fetchDirectlyFromSheets(8500),
+      this.fetchFromSupabase(4500)
     ]);
 
     if (sheetsData.length > 0) {
-      this.setCachedEmployees(sheetsData);
+      const merged = mergeEmployeesWithConflictResolution(sheetsData, this.getCachedEmployees(), 'sheets');
+      this.setCachedEmployees(merged);
+      localStorage.setItem('sst_last_sheets_sync_ms', String(Date.now()));
       this.setLastSyncTime();
 
-      // Sincroniza banco Supabase em paralelo com limite de espera de 2.5s para manter resposta rápida
       await Promise.race([
-        this.saveEmployees(sheetsData),
-        new Promise(resolve => setTimeout(resolve, 2500))
+        this.saveEmployees(merged),
+        new Promise(resolve => setTimeout(resolve, 3500))
       ]);
 
       return {
         success: true,
-        employees: sheetsData,
+        employees: merged,
         source: 'sheets+supabase',
         durationMs: Math.round(performance.now() - startTime)
       };
@@ -298,6 +987,7 @@ export const StorageService = {
     if (supaData.length > 0) {
       this.setCachedEmployees(supaData);
       this.setLastSyncTime();
+      emitTelemetry({ state: readQueue().length === 0 ? 'synced' : 'error' });
       return {
         success: true,
         employees: supaData,
@@ -307,6 +997,10 @@ export const StorageService = {
     }
 
     const cached = this.getCachedEmployees();
+    emitTelemetry({
+      state: readQueue().length > 0 ? 'error' : 'synced',
+      lastError: cached.length === 0 ? 'Não foi possível conectar ao servidor' : undefined
+    });
     return {
       success: cached.length > 0,
       employees: cached,
@@ -343,11 +1037,14 @@ export const StorageService = {
     localStorage.setItem('last_sync_timestamp', now);
   },
 
-  getAdminProfile(): AdminProfile { return DEFAULT_ADMIN; },
-  getCompanyProfile(): CompanyProfile { return DEFAULT_COMPANY; },
+  getAdminProfile(): AdminProfile {
+    return DEFAULT_ADMIN;
+  },
+  getCompanyProfile(): CompanyProfile {
+    return DEFAULT_COMPANY;
+  },
 
   async updateAdminProfile(admin: AdminProfile) {
     await this.updateAppSetting('admin_profile', admin);
   }
 };
-

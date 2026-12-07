@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Employee, TrainingStatus, TrainingRecord, EmployeeSituation } from '../types';
-import { NR_COURSES, STATUS_CONFIG, SITUATION_CONFIG } from '../constants';
-import { getDaysRemaining, formatDateBR } from '../utils/calculations';
+import { Employee, TrainingStatus, TrainingRecord, EmployeeSituation, CourseStatusFilter } from '../types';
+import { NR_COURSES, STATUS_CONFIG, SITUATION_CONFIG, COURSE_STATUS_FILTER_OPTIONS } from '../constants';
+import { getDaysRemaining, formatDateBR, matchesCourseStatusFilter } from '../utils/calculations';
 
 interface ReportsProps {
   employees: Employee[];
@@ -14,27 +14,27 @@ const COURSE_NAME_MAP: Record<string, string> = NR_COURSES.reduce((acc, c) => {
 
 const STATUS_SHORT_LABEL: Record<TrainingStatus, string> = {
   VALID: 'Válido',
-  EXPIRING: 'Vencendo',
+  EXPIRING: 'Próx. Vencer',
   EXPIRED: 'Vencido',
-  NOT_TRAINED: 'Não Cap.',
+  NOT_TRAINED: 'Não Realiz.'
 };
 
 const SITUATION_SHORT_LABEL: Record<EmployeeSituation, string> = {
   ATIVO: 'ATIVO',
   AFASTADO: 'AFAS.',
-  DEMITIDO: 'DEM.',
+  DEMITIDO: 'DEM.'
 };
 
 const Reports: React.FC<ReportsProps> = ({ employees }) => {
   const [filters, setFilters] = useState({
     company: '',
     setores: null as string[] | null, // null = todos os setores ativos
-    status: '' as TrainingStatus | '',
+    status: '' as CourseStatusFilter | '',
     situation: '' as EmployeeSituation | '',
     course: '',
     search: '',
     period: 'all' as 'all' | '15' | '30' | '60' | '90' | 'expired',
-    realization: '' as 'realizado' | 'nao_realizado' | '',
+    realization: '' as 'realizado' | 'nao_realizado' | ''
   });
 
   const [isSetorDropdownOpen, setIsSetorDropdownOpen] = useState(false);
@@ -58,8 +58,14 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
     window.print();
   };
 
-  const companies = useMemo(() => Array.from(new Set(employees.map(e => e.company))).sort((a, b) => a.localeCompare(b, 'pt-BR')), [employees]);
-  const setores = useMemo(() => Array.from(new Set(employees.map(e => e.setor))).sort((a, b) => a.localeCompare(b, 'pt-BR')), [employees]);
+  const companies = useMemo(
+    () => Array.from(new Set(employees.map(e => e.company))).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+    [employees]
+  );
+  const setores = useMemo(
+    () => Array.from(new Set(employees.map(e => e.setor))).sort((a, b) => a.localeCompare(b, 'pt-BR')),
+    [employees]
+  );
 
   const filteredSetoresList = useMemo(() => {
     const q = setorSearch.trim().toLowerCase();
@@ -74,7 +80,6 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
       const current = prev.setores === null ? [...setores] : [...prev.setores];
       const exists = current.includes(s);
       const next = exists ? current.filter(item => item !== s) : [...current, s];
-      // Se todos estiverem marcados, normaliza para null (Todos)
       return { ...prev, setores: next.length === setores.length ? null : next };
     });
   };
@@ -85,9 +90,12 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
     const selectedSetorSet = filters.setores !== null ? new Set(filters.setores) : null;
 
     employees.forEach(emp => {
-      const matchesSearch = !searchLower ||
+      const matchesSearch =
+        !searchLower ||
         emp.name.toLowerCase().includes(searchLower) ||
-        String(emp.registration || '').toLowerCase().includes(searchLower);
+        String(emp.registration || '').toLowerCase().includes(searchLower) ||
+        String(emp.role || '').toLowerCase().includes(searchLower) ||
+        String(emp.rowNumber ?? '').toLowerCase().includes(searchLower);
       const matchesCompany = !filters.company || emp.company === filters.company;
       const matchesSetor = selectedSetorSet === null || selectedSetorSet.has(emp.setor);
       const matchesSituation = !filters.situation || emp.situation === filters.situation;
@@ -95,11 +103,17 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
       if (!matchesSearch || !matchesCompany || !matchesSetor || !matchesSituation) return;
 
       const trainingsObj = emp.trainings && typeof emp.trainings === 'object' ? emp.trainings : {};
-      Object.entries(trainingsObj).forEach(([cid, record]) => {
-        const t = record as TrainingRecord;
-        if (!t) return;
+      const courseIds = filters.course
+        ? [filters.course]
+        : Array.from(new Set([...NR_COURSES.map(c => c.id), ...Object.keys(trainingsObj)]));
 
-        const matchesStatus = !filters.status || t.status === filters.status;
+      courseIds.forEach(cid => {
+        const t: TrainingRecord = (trainingsObj[cid] as TrainingRecord) || {
+          courseId: cid,
+          status: 'NOT_TRAINED'
+        };
+
+        const matchesStatus = matchesCourseStatusFilter(t.status, filters.status);
         const matchesCourse = !filters.course || cid === filters.course;
 
         let matchesPeriod = true;
@@ -121,7 +135,6 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
     return result;
   }, [employees, filters]);
 
-  // Reset page when filters change
   useEffect(() => {
     setCurrentPage(1);
   }, [filters]);
@@ -132,23 +145,25 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
     return reportData.slice(start, start + pageSize);
   }, [reportData, currentPage, pageSize]);
 
-  // Estatísticas Dinâmicas do Relatório
   const stats = useMemo(() => {
     const uniqueEmployees = new Set(reportData.map(item => item.employee.registration)).size;
     const totalRecords = reportData.length;
     let valid = 0;
     let expiring = 0;
     let expired = 0;
+    let pending = 0;
     for (let i = 0; i < reportData.length; i++) {
       const st = reportData[i].record?.status;
       if (st === 'VALID') valid++;
-      else if (st === 'EXPIRING') expiring++;
-      else if (st === 'EXPIRED') expired++;
+      else {
+        pending++;
+        if (st === 'EXPIRING') expiring++;
+        else if (st === 'EXPIRED') expired++;
+      }
     }
-    return { uniqueEmployees, totalRecords, valid, expiring, expired };
+    return { uniqueEmployees, totalRecords, valid, expiring, expired, pending };
   }, [reportData]);
 
-  // Resumo legível de todos os filtros aplicados para impressão
   const activeFiltersSummary = useMemo(() => {
     const parts: string[] = [];
     if (filters.company) parts.push(`Empresa: ${filters.company}`);
@@ -160,7 +175,13 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
           : `Setores (${filters.setores.length}): ${filters.setores.join(', ')}`
       );
     }
-    if (filters.status) parts.push(`Status: ${STATUS_CONFIG[filters.status]?.label || filters.status}`);
+    if (filters.status) {
+      const statusLabel =
+        filters.status === 'PENDING'
+          ? 'Pendente (Não Válidos)'
+          : STATUS_CONFIG[filters.status]?.label || filters.status;
+      parts.push(`Status: ${statusLabel}`);
+    }
     if (filters.situation) parts.push(`Situação: ${SITUATION_CONFIG[filters.situation]?.label || filters.situation}`);
     if (filters.realization) parts.push(`Aproveitamento: ${filters.realization === 'realizado' ? 'Realizado' : 'Não Realizado'}`);
     if (filters.search.trim()) parts.push(`Busca: "${filters.search.trim()}"`);
@@ -177,12 +198,12 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
             <span className="text-xs bg-[#5439C7] text-white px-2.5 py-0.5 rounded-full font-bold">SST Analytics</span>
           </h2>
           <p className="text-xs text-[#A59FD3] font-medium mt-0.5">
-            Filtragem detalhada por normas, empresa, setor e status de vencimento
+            Filtragem detalhada por todas as NRs, empresa, setor, situação e status de validade
           </p>
         </div>
-        <button 
-          onClick={handlePrint} 
-          className="bg-[#5439C7] hover:bg-[#432CA5] text-white px-6 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-950/30 transition-all flex items-center gap-2 cursor-pointer active:scale-95"
+        <button
+          onClick={handlePrint}
+          className="bg-[#5439C7] hover:bg-[#432CA5] text-white px-6 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider shadow-lg shadow-purple-950/30 transition-all flex items-center gap-2 cursor-pointer active:scale-95 whitespace-nowrap"
         >
           <span>🖨️</span>
           <span>Exportar PDF / Imprimir ({reportData.length})</span>
@@ -193,9 +214,9 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
       <div className="bg-white p-6 rounded-[2rem] shadow-[0_10px_35px_rgba(0,0,0,0.1)] border border-[#ECEAF6] no-print space-y-4">
         <div className="flex items-center justify-between border-b border-[#F0EEF8] pb-3">
           <span className="text-xs font-black text-[#1A143E] uppercase tracking-wider flex items-center gap-2">
-            <span>🔍</span> Filtros de Auditoria
+            <span>🔍</span> Filtros de Auditoria ({NR_COURSES.length} Cursos & NRs)
           </span>
-          <button 
+          <button
             onClick={() => {
               setFilters({ company: '', setores: null, status: '', situation: '', course: '', search: '', period: 'all', realization: '' });
               setSetorSearch('');
@@ -209,25 +230,33 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
         <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
           <div>
             <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Empresa</label>
-            <select 
-              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all" 
-              value={filters.company} 
-              onChange={e => setFilters({...filters, company: e.target.value})}
+            <select
+              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all"
+              value={filters.company}
+              onChange={e => setFilters({ ...filters, company: e.target.value })}
             >
               <option value="">Todas as Empresas</option>
-              {companies.map(c => <option key={c} value={c}>{c}</option>)}
+              {companies.map(c => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
             <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Treinamento (NR)</label>
-            <select 
-              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all" 
-              value={filters.course} 
-              onChange={e => setFilters({...filters, course: e.target.value})}
+            <select
+              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all"
+              value={filters.course}
+              onChange={e => setFilters({ ...filters, course: e.target.value })}
             >
-              <option value="">Todas as NRs</option>
-              {NR_COURSES.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              <option value="">Todas as NRs ({NR_COURSES.length})</option>
+              {NR_COURSES.map(c => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -278,30 +307,28 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
                   </button>
                 </div>
                 <div className="max-h-56 overflow-y-auto pr-1 space-y-1 custom-scrollbar">
-                  {filteredSetoresList.length > 0 ? filteredSetoresList.map(s => {
-                    const checked = isSetorChecked(s);
-                    return (
-                      <label
-                        key={s}
-                        className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl cursor-pointer transition-colors text-xs font-bold ${
-                          checked
-                            ? 'bg-[#F5F4FC] text-[#1A143E]'
-                            : 'text-[#8680B0] hover:bg-gray-50'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSetor(s)}
-                          className="w-4 h-4 rounded accent-[#5439C7] cursor-pointer flex-shrink-0"
-                        />
-                        <span className="truncate uppercase">{s}</span>
-                      </label>
-                    );
-                  }) : (
-                    <p className="text-center text-[10px] font-bold text-[#8680B0] py-3">
-                      Nenhum setor encontrado
-                    </p>
+                  {filteredSetoresList.length > 0 ? (
+                    filteredSetoresList.map(s => {
+                      const checked = isSetorChecked(s);
+                      return (
+                        <label
+                          key={s}
+                          className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl cursor-pointer transition-colors text-xs font-bold ${
+                            checked ? 'bg-[#F5F4FC] text-[#1A143E]' : 'text-[#8680B0] hover:bg-gray-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSetor(s)}
+                            className="w-4 h-4 rounded accent-[#5439C7] cursor-pointer flex-shrink-0"
+                          />
+                          <span className="truncate uppercase">{s}</span>
+                        </label>
+                      );
+                    })
+                  ) : (
+                    <p className="text-center text-[10px] font-bold text-[#8680B0] py-3">Nenhum setor encontrado</p>
                   )}
                 </div>
               </div>
@@ -309,26 +336,27 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
           </div>
 
           <div>
-            <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Status</label>
-            <select 
-              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all" 
-              value={filters.status} 
-              onChange={e => setFilters({...filters, status: e.target.value as any})}
+            <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Status do Curso</label>
+            <select
+              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all"
+              value={filters.status}
+              onChange={e => setFilters({ ...filters, status: e.target.value as any })}
             >
               <option value="">Todos os Status</option>
-              <option value="VALID">Válidos</option>
-              <option value="EXPIRING">Vencendo (Alerta)</option>
-              <option value="EXPIRED">Vencidos</option>
-              <option value="NOT_TRAINED">Não Capacitado</option>
+              {COURSE_STATUS_FILTER_OPTIONS.map(opt => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
             <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Situação</label>
-            <select 
-              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all" 
-              value={filters.situation} 
-              onChange={e => setFilters({...filters, situation: e.target.value as any})}
+            <select
+              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all"
+              value={filters.situation}
+              onChange={e => setFilters({ ...filters, situation: e.target.value as any })}
             >
               <option value="">Todas Situações</option>
               <option value="ATIVO">Ativo</option>
@@ -339,10 +367,10 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
 
           <div>
             <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Aproveitamento</label>
-            <select 
-              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all" 
-              value={filters.realization} 
-              onChange={e => setFilters({...filters, realization: e.target.value as any})}
+            <select
+              className="w-full bg-[#F5F4FC] hover:bg-[#EFEBF9] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none transition-all"
+              value={filters.realization}
+              onChange={e => setFilters({ ...filters, realization: e.target.value as any })}
             >
               <option value="">Todos</option>
               <option value="realizado">Realizado</option>
@@ -352,12 +380,12 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
 
           <div>
             <label className="block text-[10px] font-bold text-[#7E77A9] uppercase mb-1.5">Pesquisa Direta</label>
-            <input 
-              type="text" 
-              className="w-full bg-[#F5F4FC] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none placeholder-[#9791BE] focus:bg-white focus:border-[#5439C7]" 
-              placeholder="Nome ou RE..." 
-              value={filters.search} 
-              onChange={e => setFilters({...filters, search: e.target.value})} 
+            <input
+              type="text"
+              className="w-full bg-[#F5F4FC] border border-[#E1DCF5] rounded-xl p-2.5 text-xs font-bold text-[#1A143E] outline-none placeholder-[#9791BE] focus:bg-white focus:border-[#5439C7]"
+              placeholder="N°, Nome, RE ou Função..."
+              value={filters.search}
+              onChange={e => setFilters({ ...filters, search: e.target.value })}
             />
           </div>
         </div>
@@ -367,23 +395,23 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 no-print">
         <div className="bg-white p-4 px-5 rounded-2xl border border-[#ECEAF6] shadow-sm flex flex-col justify-center">
           <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Colaboradores</p>
-          <p className="text-xl font-black text-[#181236]">{stats.uniqueEmployees}</p>
+          <p className="text-xl font-black text-[#181236] tabular-nums">{stats.uniqueEmployees}</p>
         </div>
         <div className="bg-white p-4 px-5 rounded-2xl border border-[#ECEAF6] shadow-sm flex flex-col justify-center">
           <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Total de Cursos</p>
-          <p className="text-xl font-black text-[#181236]">{stats.totalRecords}</p>
+          <p className="text-xl font-black text-[#181236] tabular-nums">{stats.totalRecords}</p>
         </div>
         <div className="bg-white p-4 px-5 rounded-2xl border border-[#ECEAF6] shadow-sm flex flex-col justify-center border-l-4 border-l-[#5439C7]">
           <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Válidos</p>
-          <p className="text-xl font-black text-[#5439C7]">{stats.valid}</p>
+          <p className="text-xl font-black text-[#5439C7] tabular-nums">{stats.valid}</p>
         </div>
         <div className="bg-white p-4 px-5 rounded-2xl border border-[#ECEAF6] shadow-sm flex flex-col justify-center border-l-4 border-l-[#00D26A]">
-          <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Em Alerta</p>
-          <p className="text-xl font-black text-[#00B058]">{stats.expiring}</p>
+          <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Próx. a Vencer</p>
+          <p className="text-xl font-black text-[#00B058] tabular-nums">{stats.expiring}</p>
         </div>
         <div className="bg-white p-4 px-5 rounded-2xl border border-[#ECEAF6] shadow-sm flex flex-col justify-center border-l-4 border-l-red-500">
           <p className="text-[9px] font-bold text-[#8680B0] uppercase tracking-wider">Vencidos</p>
-          <p className="text-xl font-black text-red-600">{stats.expired}</p>
+          <p className="text-xl font-black text-red-600 tabular-nums">{stats.expired}</p>
         </div>
       </div>
 
@@ -393,51 +421,68 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
           <table className="w-full text-left">
             <thead className="bg-[#241E54] text-white font-extrabold uppercase text-[9px] tracking-wider">
               <tr>
-                <th className="px-6 py-4">Empresa</th>
-                <th className="px-6 py-4">Colaborador</th>
-                <th className="px-6 py-4">Situação</th>
-                <th className="px-6 py-4">Treinamento / Setor</th>
-                <th className="px-6 py-4">Vencimento</th>
-                <th className="px-6 py-4 text-center">Status</th>
+                <th className="px-4 py-4">N°</th>
+                <th className="px-5 py-4">Empresa</th>
+                <th className="px-5 py-4">Colaborador</th>
+                <th className="px-5 py-4">Situação</th>
+                <th className="px-5 py-4">Treinamento / Setor</th>
+                <th className="px-5 py-4">Vencimento</th>
+                <th className="px-5 py-4 text-center">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F0EEF8]">
-              {pagedReportData.length > 0 ? pagedReportData.map((item, idx) => (
-                <tr key={`${item.employee.id}-${item.courseId}-${idx}`} className="sst-table-row hover:bg-[#F9F8FD] transition-colors">
-                  <td className="px-6 py-4 text-[10px] font-bold text-[#553AC8]">{item.employee.company}</td>
-                  <td className="px-6 py-4">
-                    <p className="font-extrabold text-[#181236] text-xs">{item.employee.name}</p>
-                    <p className="text-[9px] text-[#8680B0] font-bold">RE: {item.employee.registration}</p>
-                  </td>
-                  <td className="px-6 py-4">
-                    <span className={`px-2 py-0.5 rounded text-[8px] font-bold uppercase ${SITUATION_CONFIG[item.employee.situation as EmployeeSituation]?.bg || 'bg-gray-100'} ${SITUATION_CONFIG[item.employee.situation as EmployeeSituation]?.text || 'text-gray-700'}`}>
-                      {SITUATION_CONFIG[item.employee.situation as EmployeeSituation]?.label || item.employee.situation}
-                    </span>
-                  </td>
-                  <td className="px-6 py-4">
-                    <p className="font-extrabold text-[#5439C7] text-xs">
-                      {COURSE_NAME_MAP[item.courseId] || item.courseId}
-                    </p>
-                    <p className="text-[9px] text-[#8680B0] font-bold uppercase">{item.employee.setor}</p>
-                  </td>
-                  <td className="px-6 py-4 text-xs font-bold text-[#181236]">
-                    {formatDateBR(item.record.expiryDate)}
-                  </td>
-                  <td className="px-6 py-4 text-center">
-                    <span className={`inline-block px-3 py-1 rounded-xl text-[8px] font-black uppercase tracking-wider ${
-                      item.record.status === 'VALID' ? 'bg-[#E6FAF0] text-[#00A850]' :
-                      item.record.status === 'EXPIRING' ? 'bg-[#FDF3E7] text-[#C27803]' :
-                      item.record.status === 'EXPIRED' ? 'bg-red-100 text-red-700' :
-                      'bg-gray-100 text-gray-600'
-                    }`}>
-                      {STATUS_CONFIG[item.record.status as TrainingStatus]?.label || item.record.status}
-                    </span>
-                  </td>
-                </tr>
-              )) : (
+              {pagedReportData.length > 0 ? (
+                pagedReportData.map((item, idx) => (
+                  <tr key={`${item.employee.id}-${item.courseId}-${idx}`} className="sst-table-row hover:bg-[#F9F8FD] transition-colors">
+                    <td className="px-4 py-4 text-[10px] font-extrabold text-[#7E77A9] tabular-nums">
+                      {item.employee.rowNumber ?? '-'}
+                    </td>
+                    <td className="px-5 py-4 text-[10px] font-bold text-[#553AC8]">{item.employee.company}</td>
+                    <td className="px-5 py-4">
+                      <p className="font-extrabold text-[#181236] text-xs">{item.employee.name}</p>
+                      <p className="text-[9px] text-[#8680B0] font-bold tabular-nums">
+                        RE: {item.employee.registration} • {item.employee.role}
+                      </p>
+                    </td>
+                    <td className="px-5 py-4">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[8px] font-bold uppercase ${
+                          SITUATION_CONFIG[item.employee.situation as EmployeeSituation]?.bg || 'bg-gray-100'
+                        } ${SITUATION_CONFIG[item.employee.situation as EmployeeSituation]?.text || 'text-gray-700'}`}
+                      >
+                        {SITUATION_CONFIG[item.employee.situation as EmployeeSituation]?.label || item.employee.situation}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4">
+                      <p className="font-extrabold text-[#5439C7] text-xs">{COURSE_NAME_MAP[item.courseId] || item.courseId}</p>
+                      <p className="text-[9px] text-[#8680B0] font-bold uppercase">{item.employee.setor}</p>
+                    </td>
+                    <td className="px-5 py-4 text-xs font-bold text-[#181236] tabular-nums">
+                      {formatDateBR(item.record.expiryDate)}
+                    </td>
+                    <td className="px-5 py-4 text-center">
+                      <span
+                        className={`inline-block px-3 py-1 rounded-xl text-[8px] font-black uppercase tracking-wider whitespace-nowrap ${
+                          item.record.status === 'VALID'
+                            ? 'bg-[#E6FAF0] text-[#00A850]'
+                            : item.record.status === 'EXPIRING'
+                              ? 'bg-[#FDF3E7] text-[#C27803]'
+                              : item.record.status === 'EXPIRED'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-gray-100 text-gray-600'
+                        }`}
+                      >
+                        {STATUS_CONFIG[item.record.status as TrainingStatus]?.label || item.record.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              ) : (
                 <tr>
-                  <td colSpan={6} className="px-8 py-16 text-center">
-                    <p className="text-[#8680B0] font-bold text-xs uppercase tracking-wider">Nenhum registro encontrado para os filtros aplicados</p>
+                  <td colSpan={7} className="px-8 py-16 text-center">
+                    <p className="text-[#8680B0] font-bold text-xs uppercase tracking-wider">
+                      Nenhum registro encontrado para os filtros aplicados
+                    </p>
                   </td>
                 </tr>
               )}
@@ -448,8 +493,10 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
         {/* CONTROLES DE PAGINAÇÃO */}
         {totalPages > 1 && (
           <div className="flex flex-col sm:flex-row justify-between items-center px-6 py-4 bg-[#FAF9FE] border-t border-[#ECEAF6] gap-3">
-            <p className="text-xs font-semibold text-[#8B85B5]">
-              Mostrando <span className="font-bold text-[#181236]">{(currentPage - 1) * pageSize + 1}</span> até <span className="font-bold text-[#181236]">{Math.min(currentPage * pageSize, reportData.length)}</span> de <span className="font-bold text-[#181236]">{reportData.length}</span> registros
+            <p className="text-xs font-semibold text-[#8B85B5] tabular-nums">
+              Mostrando <span className="font-bold text-[#181236]">{(currentPage - 1) * pageSize + 1}</span> até{' '}
+              <span className="font-bold text-[#181236]">{Math.min(currentPage * pageSize, reportData.length)}</span> de{' '}
+              <span className="font-bold text-[#181236]">{reportData.length}</span> registros
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -459,7 +506,7 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
               >
                 ◀ Anterior
               </button>
-              <span className="text-xs font-extrabold text-[#181236] px-2">
+              <span className="text-xs font-extrabold text-[#181236] px-2 tabular-nums">
                 {currentPage} / {totalPages}
               </span>
               <button
@@ -476,13 +523,12 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
 
       {/* VERSÃO DEDICADA DE IMPRESSÃO A4 ALTA DENSIDADE (100% DOS FILTROS APLICADOS, SEM CORTES) */}
       <div className="print-only w-full text-gray-900 bg-white">
-        {/* Cabeçalho Compacto A4 */}
         <div className="border-b-2 border-gray-800 pb-1.5 mb-2">
           <div className="flex justify-between items-baseline">
             <h1 className="text-[12px] font-black uppercase tracking-tight text-gray-900">
               ControlSST • Relatório de Auditoria Normativa
             </h1>
-            <span className="text-[8px] font-bold text-gray-600">
+            <span className="text-[8px] font-bold text-gray-600 tabular-nums">
               Emitido em {new Date().toLocaleString('pt-BR')}
             </span>
           </div>
@@ -490,7 +536,7 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
             <p className="font-semibold text-gray-700 break-words max-w-[68%]">
               <span className="font-black uppercase text-gray-900">Filtros:</span> {activeFiltersSummary}
             </p>
-            <p className="font-bold text-gray-900 whitespace-nowrap">
+            <p className="font-bold text-gray-900 whitespace-nowrap tabular-nums">
               Colabs: {stats.uniqueEmployees} | Reg: {stats.totalRecords} |{' '}
               <span className="text-emerald-800">Vál: {stats.valid}</span> |{' '}
               <span className="text-amber-700">Al: {stats.expiring}</span> |{' '}
@@ -499,7 +545,6 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
           </div>
         </div>
 
-        {/* Tabela Ultra-Compacta A4 (~45 linhas por página, cabeçalho repetido em toda folha) */}
         <table className="w-full table-fixed border-collapse text-[8.5px] leading-[1.15]">
           <thead className="bg-gray-100 text-gray-900 border-y border-gray-800 font-black uppercase text-[7.5px]">
             <tr>
@@ -513,44 +558,49 @@ const Reports: React.FC<ReportsProps> = ({ employees }) => {
             </tr>
           </thead>
           <tbody>
-            {reportData.length > 0 ? reportData.map((item, idx) => {
-              const st = item.record.status as TrainingStatus;
-              const sit = item.employee.situation as EmployeeSituation;
-              const statusColor =
-                st === 'VALID' ? 'text-emerald-800' :
-                st === 'EXPIRING' ? 'text-amber-700' :
-                st === 'EXPIRED' ? 'text-red-700' :
-                'text-gray-500';
+            {reportData.length > 0 ? (
+              reportData.map((item, idx) => {
+                const st = item.record.status as TrainingStatus;
+                const sit = item.employee.situation as EmployeeSituation;
+                const statusColor =
+                  st === 'VALID'
+                    ? 'text-emerald-800'
+                    : st === 'EXPIRING'
+                      ? 'text-amber-700'
+                      : st === 'EXPIRED'
+                        ? 'text-red-700'
+                        : 'text-gray-500';
 
-              return (
-                <tr
-                  key={`${item.employee.id}-${item.courseId}-${idx}`}
-                  className={`border-b border-gray-200 ${idx % 2 === 1 ? 'bg-gray-50' : 'bg-white'}`}
-                >
-                  <td className="px-1 py-[2.5px] font-bold text-gray-700 truncate">
-                    {item.employee.registration}
-                  </td>
-                  <td className="px-1 py-[2.5px] font-bold text-gray-900 uppercase break-words">
-                    {item.employee.name}
-                  </td>
-                  <td className="px-1 py-[2.5px] text-gray-700 break-words">
-                    {item.employee.company} • {item.employee.setor}
-                  </td>
-                  <td className="px-1 py-[2.5px] text-center font-bold text-gray-700">
-                    {SITUATION_SHORT_LABEL[sit] || sit}
-                  </td>
-                  <td className="px-1 py-[2.5px] font-semibold text-gray-900 break-words">
-                    {COURSE_NAME_MAP[item.courseId] || item.courseId}
-                  </td>
-                  <td className="px-1 py-[2.5px] text-center font-bold text-gray-800 whitespace-nowrap">
-                    {formatDateBR(item.record.expiryDate)}
-                  </td>
-                  <td className={`px-1 py-[2.5px] text-center font-black uppercase whitespace-nowrap ${statusColor}`}>
-                    {STATUS_SHORT_LABEL[st] || st}
-                  </td>
-                </tr>
-              );
-            }) : (
+                return (
+                  <tr
+                    key={`${item.employee.id}-${item.courseId}-${idx}`}
+                    className={`border-b border-gray-200 ${idx % 2 === 1 ? 'bg-gray-50' : 'bg-white'}`}
+                  >
+                    <td className="px-1 py-[2.5px] font-bold text-gray-700 truncate tabular-nums">
+                      {item.employee.registration}
+                    </td>
+                    <td className="px-1 py-[2.5px] font-bold text-gray-900 uppercase break-words">
+                      {item.employee.name}
+                    </td>
+                    <td className="px-1 py-[2.5px] text-gray-700 break-words">
+                      {item.employee.company} • {item.employee.setor}
+                    </td>
+                    <td className="px-1 py-[2.5px] text-center font-bold text-gray-700">
+                      {SITUATION_SHORT_LABEL[sit] || sit}
+                    </td>
+                    <td className="px-1 py-[2.5px] font-semibold text-gray-900 break-words">
+                      {COURSE_NAME_MAP[item.courseId] || item.courseId}
+                    </td>
+                    <td className="px-1 py-[2.5px] text-center font-bold text-gray-800 whitespace-nowrap tabular-nums">
+                      {formatDateBR(item.record.expiryDate)}
+                    </td>
+                    <td className={`px-1 py-[2.5px] text-center font-black uppercase whitespace-nowrap ${statusColor}`}>
+                      {STATUS_SHORT_LABEL[st] || st}
+                    </td>
+                  </tr>
+                );
+              })
+            ) : (
               <tr>
                 <td colSpan={7} className="px-4 py-8 text-center text-gray-500 font-bold uppercase text-[9px]">
                   Nenhum registro encontrado para os filtros aplicados

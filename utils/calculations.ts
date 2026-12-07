@@ -1,23 +1,22 @@
-
-import { TrainingStatus, TrainingRecord, Employee, EmployeeSituation } from '../types';
+import { TrainingStatus, TrainingRecord, Employee, EmployeeSituation, CourseStatusFilter } from '../types';
 import { NR_COURSES } from '../constants';
 
 export const parseFlexibleDate = (dateStr: any): Date | null => {
   if (!dateStr || dateStr === '-' || String(dateStr).toLowerCase() === 'n/a' || dateStr === '') return null;
   if (dateStr instanceof Date) return isNaN(dateStr.getTime()) ? null : dateStr;
   const str = String(dateStr).trim();
-  
+
   if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
     const d = new Date(str);
     return isNaN(d.getTime()) ? null : d;
   }
-  
+
   if (/^\d{1,2}\/\d{1,2}\/\d{4}/.test(str)) {
     const [day, month, year] = str.split('/').map(Number);
     const d = new Date(year, month - 1, day);
     return isNaN(d.getTime()) ? null : d;
   }
-  
+
   const d = new Date(str);
   return isNaN(d.getTime()) ? null : d;
 };
@@ -68,16 +67,29 @@ export const calculateTrainingStatus = (completionDate: string | undefined, vali
   return 'VALID';
 };
 
-const normalizeKey = (key: string) => 
-  String(key || '').toUpperCase()
-     .normalize("NFD")
-     .replace(/[\u0300-\u036f]/g, "") 
-     .replace(/[-_\s.]/g, ""); 
+export const matchesCourseStatusFilter = (
+  status: TrainingStatus | undefined,
+  filter: CourseStatusFilter | ''
+): boolean => {
+  const normalized: TrainingStatus = status || 'NOT_TRAINED';
+  if (!filter) return true;
+  if (filter === 'PENDING') {
+    return normalized === 'EXPIRING' || normalized === 'EXPIRED' || normalized === 'NOT_TRAINED';
+  }
+  return normalized === filter;
+};
+
+export const normalizeKey = (key: string) =>
+  String(key || '')
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[-_\s.°º]/g, '');
 
 // Pré-computa as chaves normalizadas uma única vez para acelerar processamento de grandes planilhas
 const PRECOMPUTED_COURSES = NR_COURSES.map(course => ({
   course,
-  searchKeys: [course.id, course.name, ...(course.aliases || [])].map(normalizeKey)
+  searchKeys: Array.from(new Set([course.id, course.name, ...(course.aliases || [])].map(normalizeKey)))
 }));
 
 export const formatEmployeeData = (rawData: any[]): Employee[] => {
@@ -86,41 +98,54 @@ export const formatEmployeeData = (rawData: any[]): Employee[] => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const todayMidnightMs = today.getTime();
+  const nowIso = new Date().toISOString();
 
   return rawData.map((row, idx) => {
     const trainings: Record<string, TrainingRecord> = {};
     const normalizedRow: Record<string, any> = {};
-    
-    const rawKeys = Object.keys(row);
+
+    const rawKeys = Object.keys(row || {});
     for (let i = 0; i < rawKeys.length; i++) {
       const k = rawKeys[i];
       normalizedRow[normalizeKey(k)] = row[k];
     }
     const rowKeys = Object.keys(normalizedRow);
+    const usedRowKeys = new Set<string>();
 
+    // Passo 1: Correspondência exata para evitar colisões (ex: CAMINHAO vs CAMINHAO GUINDAUTO)
+    const matchedValues: Record<string, any> = {};
     for (let cIdx = 0; cIdx < PRECOMPUTED_COURSES.length; cIdx++) {
       const { course, searchKeys } = PRECOMPUTED_COURSES[cIdx];
-      let completionValue: any = undefined;
-
-      // 1. Busca por correspondência exata de chave normalizada
       for (let i = 0; i < searchKeys.length; i++) {
-        const val = normalizedRow[searchKeys[i]];
+        const sk = searchKeys[i];
+        const val = normalizedRow[sk];
         if (val !== undefined && val !== null && val !== '') {
-          completionValue = val;
+          matchedValues[course.id] = val;
+          usedRowKeys.add(sk);
           break;
         }
       }
+    }
 
-      // 2. Busca por contenção em chaves com tamanho seguro (evita colisão de termos curtos)
-      if (completionValue === undefined) {
+    // Passo 2: Busca por contenção apenas nas chaves não consumidas pelo passo exato
+    for (let cIdx = 0; cIdx < PRECOMPUTED_COURSES.length; cIdx++) {
+      const { course, searchKeys } = PRECOMPUTED_COURSES[cIdx];
+      if (matchedValues[course.id] === undefined) {
         for (let i = 0; i < searchKeys.length; i++) {
           const sk = searchKeys[i];
           if (sk.length >= 6) {
-            const found = rowKeys.find(rk => rk === sk || rk.includes(sk));
+            const found = rowKeys.find(
+              rk =>
+                !usedRowKeys.has(rk) &&
+                (rk === sk || rk.includes(sk)) &&
+                // Garante que CAMINHAO não capture CAMINHAOGUINDAUTO
+                !(course.id === 'CAMINHAO' && rk.includes('GUINDAUTO'))
+            );
             if (found !== undefined) {
               const val = normalizedRow[found];
               if (val !== undefined && val !== null && val !== '') {
-                completionValue = val;
+                matchedValues[course.id] = val;
+                usedRowKeys.add(found);
                 break;
               }
             }
@@ -128,7 +153,7 @@ export const formatEmployeeData = (rawData: any[]): Employee[] => {
         }
       }
 
-      // Parse único por célula (elimina parsing repetido)
+      const completionValue = matchedValues[course.id];
       const parsedDate = parseFlexibleDate(completionValue);
       let completionDate: string | undefined;
       let expiryDate: string | undefined;
@@ -158,24 +183,38 @@ export const formatEmployeeData = (rawData: any[]): Employee[] => {
       };
     }
 
-    const registration = String(normalizedRow['MATRICULA'] || normalizedRow['REGISTRO'] || normalizedRow['RE'] || `ID-${idx}`).trim();
-    const id = row.id || registration; 
+    const registration = String(
+      normalizedRow['MATRICULA'] || normalizedRow['REGISTRO'] || normalizedRow['RE'] || `ID-${idx}`
+    ).trim();
+    const id = row.id || registration;
 
-    // Mapeamento da Situação
+    const rawRowNum =
+      normalizedRow['N'] ??
+      normalizedRow['NO'] ??
+      normalizedRow['NUMERO'] ??
+      normalizedRow['ORDEM'] ??
+      normalizedRow['ITEM'] ??
+      (idx + 1);
+
     let situation: EmployeeSituation = 'ATIVO';
     const sitValue = String(normalizedRow['SITUACAO'] || normalizedRow['STATUS'] || '').toUpperCase().trim();
-    if (sitValue === 'DEMITIDO' || sitValue === 'DEMITIDA' || sitValue === 'DESLIGADO' || sitValue === 'DESLIGADA') situation = 'DEMITIDO';
-    else if (sitValue === 'AFASTADO' || sitValue === 'AFASTADA' || sitValue === 'LICENCA') situation = 'AFASTADO';
-    
+    if (sitValue === 'DEMITIDO' || sitValue === 'DEMITIDA' || sitValue === 'DESLIGADO' || sitValue === 'DESLIGADA') {
+      situation = 'DEMITIDO';
+    } else if (sitValue === 'AFASTADO' || sitValue === 'AFASTADA' || sitValue === 'LICENCA') {
+      situation = 'AFASTADO';
+    }
+
     return {
-      id: id,
-      name: normalizedRow['NOMECOMPLETO'] || normalizedRow['NOME'] || 'Sem Nome',
-      registration: registration,
+      id,
+      rowNumber: rawRowNum,
+      name: normalizedRow['NOMECOMPLETO'] || normalizedRow['NOME'] || normalizedRow['COLABORADOR'] || 'Sem Nome',
+      registration,
       role: normalizedRow['FUNCAO'] || normalizedRow['CARGO'] || '-',
       setor: normalizedRow['SETOR'] || normalizedRow['DEPARTAMENTO'] || '-',
       company: normalizedRow['EMPRESA'] || normalizedRow['UNIDADE'] || 'Empresa Padrão',
       photoUrl: normalizedRow['FOTO'] || normalizedRow['URLFOTO'] || undefined,
-      situation: situation,
+      situation,
+      updatedAt: row?.updatedAt || nowIso,
       trainings,
     };
   });

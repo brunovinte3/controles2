@@ -3,6 +3,13 @@ import { Employee, TrainingStatus } from '../types';
 import { STATUS_CONFIG, NR_COURSES, SITUATION_CONFIG } from '../constants';
 import { getDaysRemaining, formatDateBR } from '../utils/calculations';
 import { StorageService } from '../services/storage';
+import {
+  CipaUrbanaIcon,
+  CipatrRuralIcon,
+  Nr23IndustrialIcon,
+  Nr23QueimaIcon,
+  Nr23MecanizadaIcon
+} from './SSTIcons';
 
 interface VisitorSearchViewProps {
   employees: Employee[];
@@ -22,21 +29,25 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
     return employees.find(e => e.id === selectedId) || null;
   }, [employees, selectedId]);
 
-  const normalize = (text: string) => 
-    text.toLowerCase()
-        .trim()
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "");
+  const normalize = (text: string) =>
+    text
+      .toLowerCase()
+      .trim()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
 
   const searchResults = useMemo(() => {
     const term = normalize(searchTerm);
     if (term.length < 2) return [];
-    
-    return employees.filter(emp => {
-      const name = normalize(emp.name || '');
-      const reg = normalize(emp.registration || '');
-      return name.includes(term) || reg.includes(term);
-    }).slice(0, 5);
+
+    return employees
+      .filter(emp => {
+        const name = normalize(emp.name || '');
+        const reg = normalize(emp.registration || '');
+        const num = normalize(String(emp.rowNumber ?? ''));
+        return name.includes(term) || reg.includes(term) || num === term;
+      })
+      .slice(0, 6);
   }, [employees, searchTerm]);
 
   const handleSelect = (emp: Employee) => {
@@ -44,11 +55,7 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
     setSearchTerm('');
   };
 
-  const isCipero = (emp: Employee) => ['VALID', 'EXPIRING'].includes(emp.trainings?.['NR05']?.status);
-  const isBrigadista = (emp: Employee) => 
-    ['VALID', 'EXPIRING'].includes(emp.trainings?.['NR23']?.status) ||
-    ['VALID', 'EXPIRING'].includes(emp.trainings?.['NR23QC']?.status) ||
-    ['VALID', 'EXPIRING'].includes(emp.trainings?.['NR23MEC']?.status);
+  const hasBadge = (emp: Employee, cid: string) => ['VALID', 'EXPIRING'].includes(emp.trainings?.[cid]?.status);
 
   return (
     <div className="space-y-6 animate-fadeIn pb-20">
@@ -71,19 +78,19 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
       {/* Input de Busca em Destaque */}
       <div className="max-w-2xl mx-auto space-y-3 no-print">
         <div className="relative group">
-          <input 
-            type="text" 
-            placeholder="Digite o Nome ou RE do colaborador..." 
+          <input
+            type="text"
+            placeholder="Digite o N°, Nome ou RE do colaborador..."
             className="w-full px-8 py-5 bg-white border-2 border-[#E1DCF5] focus:border-[#5439C7] rounded-[2rem] text-sm font-bold text-[#181236] placeholder-[#948DBF] shadow-[0_10px_35px_rgba(0,0,0,0.08)] outline-none transition-all text-center focus:ring-4 focus:ring-[#5439C7]/15"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={e => setSearchTerm(e.target.value)}
           />
           <span className="absolute left-6 top-1/2 -translate-y-1/2 text-xl text-[#7E77A9]">🔍</span>
-          
+
           {searchResults.length > 0 && (
             <div className="absolute top-full left-0 right-0 mt-3 bg-white rounded-[1.75rem] shadow-2xl border border-[#E1DCF5] overflow-hidden z-50 animate-fadeIn divide-y divide-[#F0EEF8]">
               {searchResults.map(emp => (
-                <button 
+                <button
                   key={emp.id}
                   onClick={() => handleSelect(emp)}
                   className="w-full p-4 px-6 flex items-center justify-between hover:bg-[#F6F4FD] transition-colors"
@@ -94,15 +101,20 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
                     </div>
                     <div className="text-left">
                       <p className="text-xs font-black text-[#181236] uppercase">{emp.name}</p>
-                      <p className="text-[10px] font-bold text-[#8680B0] tracking-wide">RE: {emp.registration} • {emp.setor}</p>
+                      <p className="text-[10px] font-bold text-[#8680B0] tracking-wide tabular-nums">
+                        {emp.rowNumber ? `N° ${emp.rowNumber} • ` : ''}RE: {emp.registration} • {emp.setor}
+                      </p>
                     </div>
                   </div>
-                  <div className="flex gap-2 items-center">
+                  <div className="flex gap-1.5 items-center">
                     <span className="text-[8px] font-bold px-2 py-0.5 rounded bg-gray-100 text-gray-700 uppercase">
                       {emp.situation}
                     </span>
-                    {isCipero(emp) && <span className="w-6 h-6 bg-[#00D26A] text-white rounded flex items-center justify-center text-[9px] font-black">C</span>}
-                    {isBrigadista(emp) && <span className="w-6 h-6 bg-red-500 text-white rounded flex items-center justify-center text-[9px] font-black">B</span>}
+                    {hasBadge(emp, 'NR05') && <CipaUrbanaIcon className="w-6 h-6" />}
+                    {hasBadge(emp, 'NR315') && <CipatrRuralIcon className="w-6 h-6" />}
+                    {hasBadge(emp, 'NR23') && <Nr23IndustrialIcon className="w-6 h-6" />}
+                    {hasBadge(emp, 'NR23QC') && <Nr23QueimaIcon className="w-6 h-6" />}
+                    {hasBadge(emp, 'NR23MEC') && <Nr23MecanizadaIcon className="w-6 h-6" />}
                   </div>
                 </button>
               ))}
@@ -114,10 +126,7 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
       {selectedEmployee ? (
         <div className="animate-fadeIn space-y-6 print:space-y-2">
           <div className="bg-white rounded-[2.5rem] shadow-[0_15px_40px_rgba(0,0,0,0.12)] border border-[#ECEAF6] overflow-hidden print:overflow-visible print:shadow-none print:border-none print:m-0 print:p-0">
-            
-            {/* Header da Ficha do Trabalhador */}
             <div className="p-8 md:p-10 print:p-3 bg-[#F9F8FD] print:bg-white flex flex-col md:flex-row print:flex-row items-center gap-6 print:gap-3 border-b border-[#ECEAF6] print:border-gray-800 relative">
-              
               <div className="w-28 h-28 md:w-32 md:h-32 print:w-14 print:h-14 rounded-3xl print:rounded-xl bg-white border-2 border-[#DFD9F5] shadow-lg overflow-hidden flex-shrink-0 flex items-center justify-center">
                 {selectedEmployee.photoUrl ? (
                   <img src={selectedEmployee.photoUrl} alt={selectedEmployee.name} className="w-full h-full object-cover" />
@@ -129,26 +138,38 @@ const VisitorSearchView: React.FC<VisitorSearchViewProps> = ({ employees }) => {
               </div>
 
               <div className="flex-1 text-center md:text-left print:text-left">
-                <div className="flex flex-col md:flex-row print:flex-row md:items-center gap-3 print:gap-2 mb-2 print:mb-1">
+                <div className="flex flex-col md:flex-row print:flex-row md:items-center gap-3 print:gap-2 mb-2 print:mb-1 flex-wrap">
                   <h3 className="text-2xl print:text-sm font-black text-[#181236] uppercase tracking-tight">
                     {selectedEmployee.name}
                   </h3>
-                  <span className="bg-[#5439C7] text-white px-3 py-1 print:px-2 print:py-0.5 rounded-full text-[10px] print:text-[8px] font-bold uppercase tracking-wider w-fit mx-auto md:mx-0 print:mx-0">
-                    RE: {selectedEmployee.registration}
+                  <span className="bg-[#5439C7] text-white px-3 py-1 print:px-2 print:py-0.5 rounded-full text-[10px] print:text-[8px] font-bold uppercase tracking-wider w-fit mx-auto md:mx-0 print:mx-0 tabular-nums">
+                    {selectedEmployee.rowNumber ? `N° ${selectedEmployee.rowNumber} • ` : ''}RE: {selectedEmployee.registration}
                   </span>
-                  <span className="px-2.5 py-0.5 rounded text-[9px] print:text-[8px] font-bold uppercase bg-gray-200 text-gray-800">
+                  <span
+                    className={`px-2.5 py-0.5 rounded text-[9px] print:text-[8px] font-bold uppercase ${
+                      SITUATION_CONFIG[selectedEmployee.situation]?.bg || 'bg-gray-200'
+                    } ${SITUATION_CONFIG[selectedEmployee.situation]?.text || 'text-gray-800'}`}
+                  >
                     {selectedEmployee.situation}
                   </span>
                 </div>
-                
+
                 <div className="grid grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-3 print:gap-1 mt-3 print:mt-1">
                   <div>
-                    <p className="text-[9px] print:text-[7.5px] font-bold text-[#8680B0] uppercase tracking-wider">Empresa / Unidade</p>
-                    <p className="text-sm print:text-[10px] font-extrabold text-[#181236]">{selectedEmployee.company || 'N/A'}</p>
+                    <p className="text-[9px] print:text-[7.5px] font-bold text-[#8680B0] uppercase tracking-wider">
+                      Empresa / Unidade
+                    </p>
+                    <p className="text-sm print:text-[10px] font-extrabold text-[#181236]">
+                      {selectedEmployee.company || 'N/A'}
+                    </p>
                   </div>
                   <div>
-                    <p className="text-[9px] print:text-[7.5px] font-bold text-[#8680B0] uppercase tracking-wider">Setor & Função</p>
-                    <p className="text-sm print:text-[10px] font-extrabold text-[#181236]">{selectedEmployee.setor} • {selectedEmployee.role}</p>
+                    <p className="text-[9px] print:text-[7.5px] font-bold text-[#8680B0] uppercase tracking-wider">
+                      Setor & Função
+                    </p>
+                    <p className="text-sm print:text-[10px] font-extrabold text-[#181236]">
+                      {selectedEmployee.setor} • {selectedEmployee.role}
+                    </p>
                   </div>
                 </div>
               </div>

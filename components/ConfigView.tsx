@@ -64,14 +64,18 @@ CREATE TABLE IF NOT EXISTS employees (
   role TEXT DEFAULT '-',
   setor TEXT DEFAULT 'Geral',
   company TEXT DEFAULT 'Empresa Padrão',
+  situation TEXT DEFAULT 'ATIVO',
   "photoUrl" TEXT,
+  "updatedAt" TIMESTAMPTZ DEFAULT now(),
   trainings JSONB DEFAULT '{}'::jsonb
 );
 
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS setor TEXT DEFAULT 'Geral';
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS role TEXT DEFAULT '-';
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS company TEXT DEFAULT 'Empresa Padrão';
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS situation TEXT DEFAULT 'ATIVO';
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS "photoUrl" TEXT;
+ALTER TABLE employees ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMPTZ DEFAULT now();
 ALTER TABLE employees ADD COLUMN IF NOT EXISTS trainings JSONB DEFAULT '{}'::jsonb;
 
 NOTIFY pgrst, 'reload schema';`;
