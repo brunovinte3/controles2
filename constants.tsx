@@ -233,7 +233,22 @@ export const NR_COURSES: NRCourse[] = [
     workload: '16h',
     category: 'EQUIPAMENTO',
     description: 'Treinamento para capacitação, movimentação segura e operação de empilhadeiras conforme a NR 11.',
-    aliases: ['EMPILHADEIRA', 'CURSO DE EMPILHADEIRA']
+    aliases: [
+      'EMPILHADEIRA',
+      'EMPILHADEIRAS',
+      'EMPILHADERA',
+      'CURSO DE EMPILHADEIRA',
+      'CURSO EMPILHADEIRA',
+      'OP EMPILHADEIRA',
+      'OP. EMPILHADEIRA',
+      'OPERADOR DE EMPILHADEIRA',
+      'EMPILHADEIRA NR11',
+      'NR11 EMPILHADEIRA',
+      'NR 11 EMPILHADEIRA',
+      'NR 11 - EMPILHADEIRA',
+      'TREINAMENTO EMPILHADEIRA',
+      'EMPILHADEIRA_NR11'
+    ]
   },
   {
     id: 'MANIPULADORA',
@@ -242,7 +257,22 @@ export const NR_COURSES: NRCourse[] = [
     workload: '16h',
     category: 'EQUIPAMENTO',
     description: 'Treinamento para capacitação, operação segura e movimentação de cargas com manipulador telescópico.',
-    aliases: ['MANIPULADORA', 'MANIPULADOR', 'CURSO DE MANIPULADORA']
+    aliases: [
+      'MANIPULADORA',
+      'MANIPULADORAS',
+      'MANIPULADOR',
+      'CURSO DE MANIPULADORA',
+      'CURSO MANIPULADORA',
+      'CURSO DE MANIPULADOR',
+      'MANIPULADOR TELESCOPICO',
+      'MANIPULADORA TELESCOPICA',
+      'OPERADOR DE MANIPULADORA',
+      'OP MANIPULADORA',
+      'OP. MANIPULADORA',
+      'MANIPULADORA DE CARGAS',
+      'MANIPULADORA DE MATERIAIS',
+      'TREINAMENTO MANIPULADORA'
+    ]
   },
   {
     id: 'CESTOAEREO',

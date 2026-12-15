@@ -5,11 +5,19 @@ import {
   SyncTelemetry,
   SyncQueueItem,
   SyncState,
-  TrainingRecord
+  TrainingRecord,
+  TrainingStatus
 } from '../types';
 import { supabase } from './supabase';
 import { NR_COURSES } from '../constants';
-import { formatEmployeeData, calculateTrainingStatus, getExpiryDate, parseFlexibleDate } from '../utils/calculations';
+import {
+  formatEmployeeData,
+  calculateTrainingStatus,
+  getExpiryDate,
+  getDaysRemaining,
+  parseFlexibleDate,
+  normalizeKey
+} from '../utils/calculations';
 
 const DEFAULT_SHEETS_URL = 'https://script.google.com/macros/s/AKfycbyazZ7cte9PaYLtBnlPNm62UvRjzRttAQsWxsb0vaQI6J_jZ37lgwJ4lxsFp5Do8M8c/exec';
 const LOCAL_STORAGE_CACHE_KEY = 'sst_employees_cache_v2';
@@ -125,122 +133,135 @@ const saveMetaMap = (employees: Employee[]) => {
   }
 };
 
-// ---------------- Normalization & Backward Compatibility ----------------
+// ---------------- Precomputed Course Search Keys ----------------
+const COURSE_SEARCH_MAP = NR_COURSES.map(course => ({
+  course,
+  searchKeys: Array.from(new Set([course.id, course.name, ...(course.aliases || [])].map(normalizeKey)))
+}));
+
+const parseTrainingEntry = (
+  rawVal: any,
+  courseId: string,
+  validityYears: number | null
+): TrainingRecord | null => {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return null;
+
+  if (typeof rawVal === 'object' && !(rawVal instanceof Date)) {
+    const rawComp = rawVal.completionDate ?? rawVal.data_conclusao ?? rawVal.data ?? rawVal.date;
+    const rawExp = rawVal.expiryDate ?? rawVal.validade ?? rawVal.vencimento;
+    const parsedComp = parseFlexibleDate(rawComp);
+    if (parsedComp) {
+      const completionDate = parsedComp.toISOString().split('T')[0];
+      return {
+        courseId,
+        completionDate,
+        expiryDate: getExpiryDate(completionDate, validityYears),
+        status: calculateTrainingStatus(completionDate, validityYears)
+      };
+    }
+
+    const parsedExp = parseFlexibleDate(rawExp);
+    if (parsedExp) {
+      const expiryDate = parsedExp.toISOString().split('T')[0];
+      const days = getDaysRemaining(expiryDate);
+      let status: TrainingStatus = 'VALID';
+      if (days !== null) {
+        if (days < 0) status = 'EXPIRED';
+        else if (days <= 60) status = 'EXPIRING';
+      }
+      return {
+        courseId,
+        expiryDate,
+        status
+      };
+    }
+
+    if (rawVal.status && rawVal.status !== 'NOT_TRAINED') {
+      return {
+        courseId,
+        completionDate: rawVal.completionDate,
+        expiryDate: rawVal.expiryDate,
+        status: rawVal.status
+      };
+    }
+    return null;
+  }
+
+  const parsedDate = parseFlexibleDate(rawVal);
+  if (!parsedDate) return null;
+  const completionDate = parsedDate.toISOString().split('T')[0];
+  return {
+    courseId,
+    completionDate,
+    expiryDate: getExpiryDate(completionDate, validityYears),
+    status: calculateTrainingStatus(completionDate, validityYears)
+  };
+};
+
+// ---------------- Normalization & Full Multi-Schema Column Extraction ----------------
 const normalizeEmployee = (emp: any, idx = 0): Employee => {
   const rawTrainings: Record<string, any> =
     emp?.trainings && typeof emp.trainings === 'object' ? { ...emp.trainings } : {};
 
-  // Limpa possível chave técnica antiga
   delete rawTrainings._meta;
 
-  // Retrocompatibilidade para NR23QC
-  if (!rawTrainings['NR23QC']) {
-    const qcVal =
-      rawTrainings['NR23 QUEIMA CONTROLADA'] ||
-      rawTrainings['NR23_QC'] ||
-      rawTrainings['QUEIMA CONTROLADA'] ||
-      rawTrainings['NR 23 - QUEIMA CONTROLADA'];
-    if (qcVal) rawTrainings['NR23QC'] = { ...qcVal, courseId: 'NR23QC' };
+  // Índices normalizados para ler tanto chaves internas de `trainings` quanto colunas diretas da tabela no banco
+  const normalizedTrainingsLookup: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rawTrainings)) {
+    if (v !== undefined && v !== null && v !== '') {
+      normalizedTrainingsLookup[normalizeKey(k)] = v;
+    }
   }
 
-  // Retrocompatibilidade para NR23MEC
-  if (!rawTrainings['NR23MEC']) {
-    const mecVal =
-      rawTrainings['NR23 MECANIZADA'] ||
-      rawTrainings['NR23_MEC'] ||
-      rawTrainings['MECANIZADA'] ||
-      rawTrainings['NR 23 - MECANIZADA'];
-    if (mecVal) rawTrainings['NR23MEC'] = { ...mecVal, courseId: 'NR23MEC' };
-  }
-
-  // Retrocompatibilidade para GUINDAUTO
-  if (!rawTrainings['GUINDAUTO']) {
-    const guindVal =
-      rawTrainings['CAMINHAO GUINDAUTO'] ||
-      rawTrainings['CAMINHÃO GUINDAUTO'] ||
-      rawTrainings['CAMINHAOGUINDAUTO'] ||
-      rawTrainings['CAMINHAO_GUINDAUTO'] ||
-      rawTrainings['CURSO DE CAMINHAO GUINDAUTO'] ||
-      rawTrainings['CURSO DE CAMINHÃO GUINDAUTO'];
-
-    if (guindVal && typeof guindVal === 'object') {
-      rawTrainings['GUINDAUTO'] = { ...guindVal, courseId: 'GUINDAUTO' };
-    } else {
-      const rawColVal =
-        guindVal ??
-        emp?.['CAMINHAO GUINDAUTO'] ??
-        emp?.['CAMINHÃO GUINDAUTO'] ??
-        emp?.['caminhao_guindauto'] ??
-        emp?.['CAMINHAO_GUINDAUTO'] ??
-        emp?.['CAMINHAOGUINDAUTO'] ??
-        emp?.['GUINDAUTO'] ??
-        emp?.['guindauto'];
-
-      if (rawColVal !== undefined && rawColVal !== null && rawColVal !== '') {
-        if (typeof rawColVal === 'object' && rawColVal.status) {
-          rawTrainings['GUINDAUTO'] = { ...rawColVal, courseId: 'GUINDAUTO' };
-        } else {
-          const completionStr = String(rawColVal);
-          const parsedDate = parseFlexibleDate(completionStr);
-          rawTrainings['GUINDAUTO'] = {
-            courseId: 'GUINDAUTO',
-            completionDate: parsedDate ? parsedDate.toISOString().split('T')[0] : undefined,
-            expiryDate: getExpiryDate(completionStr, 1),
-            status: calculateTrainingStatus(completionStr, 1)
-          };
-        }
+  const IGNORED_TOP_KEYS = new Set(['id', 'name', 'registration', 'role', 'setor', 'company', 'situation', 'photoUrl', 'trainings', 'updatedAt', 'rowNumber', 'cipaBrigadaRole']);
+  const normalizedTopLookup: Record<string, any> = {};
+  if (emp && typeof emp === 'object') {
+    for (const [k, v] of Object.entries(emp)) {
+      if (!IGNORED_TOP_KEYS.has(k) && v !== undefined && v !== null && v !== '') {
+        normalizedTopLookup[normalizeKey(k)] = v;
       }
     }
   }
 
-  // Retrocompatibilidade para ATR e CAMINHAO
-  const mapColumnFallback = (courseId: string, keys: string[], validityYears: number | null) => {
-    if (rawTrainings[courseId]) return;
-    for (const key of keys) {
-      const val = rawTrainings[key] ?? emp?.[key];
-      if (val !== undefined && val !== null && val !== '') {
-        if (typeof val === 'object' && val.status) {
-          rawTrainings[courseId] = { ...val, courseId };
-          return;
-        }
-        const completionStr = String(val);
-        const parsedDate = parseFlexibleDate(completionStr);
-        rawTrainings[courseId] = {
-          courseId,
-          completionDate: parsedDate ? parsedDate.toISOString().split('T')[0] : undefined,
-          expiryDate: getExpiryDate(completionStr, validityYears),
-          status: calculateTrainingStatus(completionStr, validityYears)
-        };
-        return;
-      }
-    }
-  };
-
-  mapColumnFallback('ATR', ['ATR', 'atr', 'CURSO ATR', 'CURSO_ATR'], 1);
-  mapColumnFallback('CAMINHAO', ['CAMINHAO', 'CAMINHÃO', 'caminhao', 'CURSO DE CAMINHAO'], 1);
-
-  // Garante todos os cursos oficiais presentes no dicionário trainings
   const normalizedTrainings: Record<string, TrainingRecord> = {};
-  for (const course of NR_COURSES) {
-    const existing = rawTrainings[course.id];
-    if (existing && typeof existing === 'object') {
-      const completionDate = existing.completionDate;
-      normalizedTrainings[course.id] = {
-        courseId: course.id,
-        completionDate,
-        expiryDate: completionDate
-          ? existing.expiryDate || getExpiryDate(completionDate, course.validityYears)
-          : existing.expiryDate,
-        status: completionDate
-          ? calculateTrainingStatus(completionDate, course.validityYears)
-          : existing.status || 'NOT_TRAINED'
-      };
-    } else {
-      normalizedTrainings[course.id] = {
-        courseId: course.id,
-        status: 'NOT_TRAINED'
-      };
+
+  for (const { course, searchKeys } of COURSE_SEARCH_MAP) {
+    // 1. Tenta chave exata em trainings[course.id]
+    let resolved = parseTrainingEntry(rawTrainings[course.id], course.id, course.validityYears);
+
+    // 2. Se não houver registro válido (ou estiver NOT_TRAINED), procura por todos os aliases em `trainings`
+    if (!resolved) {
+      for (const sk of searchKeys) {
+        const candidate = normalizedTrainingsLookup[sk];
+        if (candidate !== undefined) {
+          const parsed = parseTrainingEntry(candidate, course.id, course.validityYears);
+          if (parsed) {
+            resolved = parsed;
+            break;
+          }
+        }
+      }
     }
+
+    // 3. Procura também em colunas de nível superior no objeto vindo do Supabase/Planilha (ex: emp.EMPILHADEIRA, emp.manipuladora)
+    if (!resolved) {
+      for (const sk of searchKeys) {
+        if (course.id === 'CAMINHAO' && sk.includes('GUINDAUTO')) continue;
+        const candidate = normalizedTopLookup[sk];
+        if (candidate !== undefined) {
+          const parsed = parseTrainingEntry(candidate, course.id, course.validityYears);
+          if (parsed) {
+            resolved = parsed;
+            break;
+          }
+        }
+      }
+    }
+
+    normalizedTrainings[course.id] = resolved || {
+      courseId: course.id,
+      status: 'NOT_TRAINED'
+    };
   }
 
   // Preserva cursos extras legados (ex: NR31 caso exista em registros antigos)
@@ -270,6 +291,20 @@ const normalizeEmployee = (emp: any, idx = 0): Employee => {
   };
 };
 
+// Compacta objetos para persistência local (omite NOT_TRAINED sem datas para evitar QuotaExceededError no localStorage)
+const compactEmployeeForStorage = (emp: Employee): Employee => {
+  const compactTrainings: Record<string, TrainingRecord> = {};
+  Object.entries(emp.trainings || {}).forEach(([cid, rec]) => {
+    if (rec && (rec.status !== 'NOT_TRAINED' || rec.completionDate || rec.expiryDate)) {
+      compactTrainings[cid] = rec;
+    }
+  });
+  return {
+    ...emp,
+    trainings: compactTrainings
+  };
+};
+
 // ---------------- Timeout & Supabase Resilient Helpers ----------------
 const withTimeout = async <T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -295,7 +330,7 @@ const toSupabaseFullPayload = (emp: Employee) => ({
   situation: emp.situation || 'ATIVO',
   photoUrl: emp.photoUrl || null,
   updatedAt: emp.updatedAt || new Date().toISOString(),
-  trainings: emp.trainings
+  trainings: compactEmployeeForStorage(emp).trainings
 });
 
 const toSupabaseLegacyPayload = (emp: Employee) => ({
@@ -306,7 +341,7 @@ const toSupabaseLegacyPayload = (emp: Employee) => ({
   setor: emp.setor,
   company: emp.company,
   photoUrl: emp.photoUrl || null,
-  trainings: emp.trainings
+  trainings: compactEmployeeForStorage(emp).trainings
 });
 
 const upsertSupabaseChunk = async (chunk: Employee[], timeoutMs = 6500): Promise<void> => {
@@ -319,7 +354,6 @@ const upsertSupabaseChunk = async (chunk: Employee[], timeoutMs = 6500): Promise
 
   if (res.error) {
     const msg = `${res.error.code || ''} ${res.error.message || ''}`.toLowerCase();
-    // Se a tabela remota ainda não tiver as colunas situation/updatedAt, faz fallback seguro sem quebrar a sincronia
     if (msg.includes('column') || msg.includes('pgrst204') || msg.includes('schema cache')) {
       const legacyRows = chunk.map(toSupabaseLegacyPayload);
       const fallbackRes = await withTimeout(
@@ -362,12 +396,16 @@ const readQueue = (): SyncQueueItem[] => {
 };
 
 const writeQueue = (queue: SyncQueueItem[]): void => {
+  const compactQueue = queue.map(item => ({
+    ...item,
+    employees: item.employees.map(compactEmployeeForStorage)
+  }));
   try {
-    localStorage.setItem(SYNC_QUEUE_STORAGE_KEY, JSON.stringify(queue));
+    localStorage.setItem(SYNC_QUEUE_STORAGE_KEY, JSON.stringify(compactQueue));
   } catch {
     // ignore storage quota errors
   }
-  idbSet(SYNC_QUEUE_STORAGE_KEY, queue).catch(() => {});
+  idbSet(SYNC_QUEUE_STORAGE_KEY, compactQueue).catch(() => {});
 };
 
 let currentTelemetry: SyncTelemetry = {
@@ -415,7 +453,6 @@ const enqueueMutation = (type: 'UPSERT_EMPLOYEE' | 'UPSERT_BATCH', employees: Em
 
   if (type === 'UPSERT_EMPLOYEE' && employees.length === 1) {
     const targetId = employees[0].id;
-    // Remove duplicatas antigas para o mesmo colaborador (Last-Write-Wins local)
     const filtered = queue.filter(item => !(item.type === 'UPSERT_EMPLOYEE' && item.employees[0]?.id === targetId));
     filtered.push({
       queueId: `q-${targetId}-${nowMs}`,
@@ -428,7 +465,6 @@ const enqueueMutation = (type: 'UPSERT_EMPLOYEE' | 'UPSERT_BATCH', employees: Em
     });
     writeQueue(filtered);
   } else {
-    // Substitui lote pendente anterior para evitar acumular snapshots grandes
     const filtered = queue.filter(item => item.type !== 'UPSERT_BATCH');
     filtered.push({
       queueId: `batch-${nowMs}`,
@@ -470,7 +506,7 @@ const getPendingEmployeeMap = (): Map<string, Employee> => {
   const queue = readQueue();
   for (const item of queue) {
     for (const emp of item.employees) {
-      map.set(emp.id, emp);
+      map.set(emp.id, normalizeEmployee(emp));
     }
   }
   return map;
@@ -496,7 +532,6 @@ const mergeEmployeesWithConflictResolution = (
   for (const remote of remoteList) {
     const pending = pendingMap.get(remote.id);
     if (pending) {
-      // Alterações pendentes na fila offline sempre têm prioridade até confirmarem envio
       mergedMap.set(remote.id, pending);
       continue;
     }
@@ -513,14 +548,23 @@ const mergeEmployeesWithConflictResolution = (
       if (localTs > remoteTs && remoteTs > 0) {
         mergedMap.set(remote.id, local);
       } else {
+        // Preenche eventuais treinamentos ausentes no remoto com dados válidos já existentes localmente
+        const mergedTrainings: Record<string, TrainingRecord> = { ...remote.trainings };
+        Object.entries(local.trainings || {}).forEach(([cid, localRec]) => {
+          const remoteRec = mergedTrainings[cid];
+          if ((!remoteRec || remoteRec.status === 'NOT_TRAINED') && localRec && localRec.status !== 'NOT_TRAINED') {
+            mergedTrainings[cid] = localRec;
+          }
+        });
         mergedMap.set(remote.id, {
           ...remote,
           rowNumber: remote.rowNumber ?? local.rowNumber,
-          cipaBrigadaRole: remote.cipaBrigadaRole ?? local.cipaBrigadaRole
+          cipaBrigadaRole: remote.cipaBrigadaRole ?? local.cipaBrigadaRole,
+          trainings: mergedTrainings
         });
       }
     } else {
-      // Para Google Sheets (planilha fonte), preserva edições locais manuais mais recentes por curso se houver conflito
+      // Para Google Sheets (fonte principal), mescla preservando edições manuais mais recentes sem apagar cursos novos da planilha
       const lastManualEditMs = Number(localStorage.getItem('sst_last_manual_edit_ms') || '0');
       const lastSheetsMs = Number(localStorage.getItem('sst_last_sheets_sync_ms') || '0');
       if (local.updatedAt && toMs(local.updatedAt) > lastSheetsMs && lastManualEditMs > lastSheetsMs) {
@@ -547,7 +591,6 @@ const mergeEmployeesWithConflictResolution = (
     }
   }
 
-  // Garante que colaboradores criados offline (ainda na fila) não desapareçam durante sync remoto
   pendingMap.forEach((pendingEmp, id) => {
     if (!mergedMap.has(id)) {
       mergedMap.set(id, pendingEmp);
@@ -576,7 +619,6 @@ export const StorageService = {
       globalOnDataCallback = onEmployeesUpdated;
     }
 
-    // Restaura fila/cache do IndexedDB caso localStorage esteja vazio (ex: limpeza parcial no mobile)
     Promise.all([
       idbGet<SyncQueueItem[]>(SYNC_QUEUE_STORAGE_KEY),
       idbGet<Employee[]>(LOCAL_STORAGE_CACHE_KEY)
@@ -586,8 +628,9 @@ export const StorageService = {
           writeQueue(idbQueue);
         }
         if (Array.isArray(idbCache) && idbCache.length > 0 && this.getCachedEmployees().length === 0) {
-          this.setCachedEmployees(idbCache.map((e, i) => normalizeEmployee(e, i)));
-          if (globalOnDataCallback) globalOnDataCallback(this.getCachedEmployees());
+          const hydrated = idbCache.map((e, i) => normalizeEmployee(e, i));
+          this.setCachedEmployees(hydrated);
+          if (globalOnDataCallback) globalOnDataCallback(hydrated);
         }
         emitTelemetry();
         if (isBrowserOnline() && readQueue().length > 0) {
@@ -603,11 +646,13 @@ export const StorageService = {
 
     const handleOnline = () => {
       emitTelemetry({ state: readQueue().length > 0 ? 'syncing' : 'synced', lastError: undefined });
-      this.flushSyncQueue().then((flushed) => {
-        if (flushed && globalOnDataCallback) {
-          globalOnDataCallback(this.getCachedEmployees());
-        }
-      }).catch(() => {});
+      this.flushSyncQueue()
+        .then((flushed) => {
+          if (flushed && globalOnDataCallback) {
+            globalOnDataCallback(this.getCachedEmployees());
+          }
+        })
+        .catch(() => {});
     };
 
     const handleOffline = () => {
@@ -628,8 +673,7 @@ export const StorageService = {
     };
 
     const handlePageHide = () => {
-      // Persiste estado atual no IndexedDB antes de suspensão em segundo plano no iOS/Android
-      const cache = this.getCachedEmployees();
+      const cache = this.getCachedEmployees().map(compactEmployeeForStorage);
       if (cache.length > 0) idbSet(LOCAL_STORAGE_CACHE_KEY, cache).catch(() => {});
       const q = readQueue();
       if (q.length > 0) idbSet(SYNC_QUEUE_STORAGE_KEY, q).catch(() => {});
@@ -641,7 +685,6 @@ export const StorageService = {
     window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleResume);
 
-    // Tenta esvaziar pendências logo na abertura se estiver online
     if (isBrowserOnline() && readQueue().length > 0) {
       this.flushSyncQueue().catch(() => {});
     }
@@ -679,15 +722,17 @@ export const StorageService = {
       const item = queue[i];
       try {
         const CHUNK_SIZE = 100;
-        for (let start = 0; start < item.employees.length; start += CHUNK_SIZE) {
-          const chunk = item.employees.slice(start, start + CHUNK_SIZE);
+        const hydrated = item.employees.map((e, idx) => normalizeEmployee(e, idx));
+        for (let start = 0; start < hydrated.length; start += CHUNK_SIZE) {
+          const chunk = hydrated.slice(start, start + CHUNK_SIZE);
           await upsertSupabaseChunk(chunk, 7000);
         }
       } catch (err: any) {
         const message = err?.message || 'Falha de conexão com o banco';
         anyError = message;
         const nextRetryCount = item.retryCount + 1;
-        const backoffMs = Math.min(45000, 1500 * Math.pow(2, Math.min(nextRetryCount, 5))) + Math.round(Math.random() * 500);
+        const backoffMs =
+          Math.min(45000, 1500 * Math.pow(2, Math.min(nextRetryCount, 5))) + Math.round(Math.random() * 500);
         remaining.push({
           ...item,
           retryCount: nextRetryCount,
@@ -737,13 +782,14 @@ export const StorageService = {
   },
 
   setCachedEmployees(data: Employee[]): void {
+    const compacted = data.map(compactEmployeeForStorage);
     try {
       saveMetaMap(data);
-      localStorage.setItem(LOCAL_STORAGE_CACHE_KEY, JSON.stringify(data));
-      idbSet(LOCAL_STORAGE_CACHE_KEY, data).catch(() => {});
+      localStorage.setItem(LOCAL_STORAGE_CACHE_KEY, JSON.stringify(compacted));
     } catch (e) {
       console.warn('Falha ao salvar cache local de colaboradores', e);
     }
+    idbSet(LOCAL_STORAGE_CACHE_KEY, compacted).catch(() => {});
   },
 
   async getAppSettings(): Promise<{ company: CompanyProfile; admin: AdminProfile }> {
@@ -771,17 +817,33 @@ export const StorageService = {
     }
   },
 
-  async fetchFromSupabase(timeoutMs = 4500): Promise<Employee[]> {
+  async fetchFromSupabase(timeoutMs = 6000): Promise<Employee[]> {
     if (!isBrowserOnline()) return [];
     try {
-      const { data, error } = await withTimeout(
-        supabase.from('employees').select('*').order('name'),
-        timeoutMs,
-        'supabase select'
-      );
+      const PAGE_SIZE = 1000;
+      const allRows: any[] = [];
+      let from = 0;
 
-      if (!error && Array.isArray(data) && data.length > 0) {
-        const remoteNormalized = data.map((e, i) => normalizeEmployee(e, i));
+      // Pagina automaticamente para nunca cortar em 1.000 registros (ex: 1.291 colaboradores)
+      while (true) {
+        const { data, error } = await withTimeout(
+          supabase
+            .from('employees')
+            .select('*')
+            .order('name')
+            .range(from, from + PAGE_SIZE - 1),
+          timeoutMs,
+          'supabase select'
+        );
+
+        if (error || !Array.isArray(data)) break;
+        allRows.push(...data);
+        if (data.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+
+      if (allRows.length > 0) {
+        const remoteNormalized = allRows.map((e, i) => normalizeEmployee(e, i));
         const merged = mergeEmployeesWithConflictResolution(remoteNormalized, this.getCachedEmployees(), 'supabase');
         this.setCachedEmployees(merged);
         return merged;
@@ -800,13 +862,12 @@ export const StorageService = {
       return cached;
     }
 
-    // Primeiro envia alterações pendentes da fila offline para evitar perder edições entre dispositivos
     if (readQueue().length > 0) {
       await this.flushSyncQueue();
     }
 
-    const supaPromise = this.fetchFromSupabase(4500);
-    const sheetsPromise = this.fetchDirectlyFromSheets(7500);
+    const supaPromise = this.fetchFromSupabase(6000);
+    const sheetsPromise = this.fetchDirectlyFromSheets(15000);
 
     const fastSupa = await supaPromise;
     if (fastSupa.length > 0) {
@@ -837,7 +898,7 @@ export const StorageService = {
     return cached;
   },
 
-  async fetchDirectlyFromSheets(timeoutMs = 7500): Promise<Employee[]> {
+  async fetchDirectlyFromSheets(timeoutMs = 15000): Promise<Employee[]> {
     if (!isBrowserOnline()) return [];
     const url = this.getSheetsUrl();
     if (!url) return [];
@@ -887,10 +948,17 @@ export const StorageService = {
     emitTelemetry({ state: 'syncing', lastError: undefined });
     try {
       const CHUNK_SIZE = 100;
+      const chunks: Employee[][] = [];
       for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
-        const chunk = normalized.slice(i, i + CHUNK_SIZE);
-        await upsertSupabaseChunk(chunk, 7500);
+        chunks.push(normalized.slice(i, i + CHUNK_SIZE));
       }
+
+      // Envia em ondas paralelas de 4 lotes para atualizar todos os >1200 registros rapidamente
+      const CONCURRENCY = 4;
+      for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+        await Promise.all(chunks.slice(i, i + CONCURRENCY).map(c => upsertSupabaseChunk(c, 8000)));
+      }
+
       this.setLastSyncTime();
       emitTelemetry({ state: readQueue().length === 0 ? 'synced' : 'error', lastError: undefined });
     } catch (err: any) {
@@ -904,12 +972,10 @@ export const StorageService = {
     const normalized = normalizeEmployee({ ...employee, updatedAt: nowIso });
     localStorage.setItem('sst_last_manual_edit_ms', String(Date.now()));
 
-    // Atualiza cache local imediatamente (Offline-First)
     const current = this.getCachedEmployees();
     const idx = current.findIndex(e => e.id === normalized.id);
-    const updated = idx >= 0
-      ? current.map((e, i) => (i === idx ? normalized : e))
-      : [normalized, ...current];
+    const updated =
+      idx >= 0 ? current.map((e, i) => (i === idx ? normalized : e)) : [normalized, ...current];
     this.setCachedEmployees(updated);
 
     if (!isBrowserOnline()) {
@@ -920,7 +986,6 @@ export const StorageService = {
     emitTelemetry({ state: 'syncing', lastError: undefined });
     try {
       await upsertSupabaseChunk([normalized], 5500);
-      // Remove da fila se havia pendência antiga desse ID
       const remaining = readQueue().filter(
         item => !(item.type === 'UPSERT_EMPLOYEE' && item.employees[0]?.id === normalized.id)
       );
@@ -954,26 +1019,25 @@ export const StorageService = {
 
     emitTelemetry({ state: 'syncing', lastError: undefined });
 
-    // 1. Garante envio de alterações locais pendentes antes de puxar atualizações
     if (readQueue().length > 0) {
       await this.flushSyncQueue();
     }
 
-    // 2. Dispara Google Sheets e Supabase em paralelo
     const [sheetsData, supaData] = await Promise.all([
-      this.fetchDirectlyFromSheets(8500),
-      this.fetchFromSupabase(4500)
+      this.fetchDirectlyFromSheets(15000),
+      this.fetchFromSupabase(6000)
     ]);
 
     if (sheetsData.length > 0) {
-      const merged = mergeEmployeesWithConflictResolution(sheetsData, this.getCachedEmployees(), 'sheets');
+      const baseLocal = supaData.length > 0 ? supaData : this.getCachedEmployees();
+      const merged = mergeEmployeesWithConflictResolution(sheetsData, baseLocal, 'sheets');
       this.setCachedEmployees(merged);
       localStorage.setItem('sst_last_sheets_sync_ms', String(Date.now()));
       this.setLastSyncTime();
 
       await Promise.race([
         this.saveEmployees(merged),
-        new Promise(resolve => setTimeout(resolve, 3500))
+        new Promise(resolve => setTimeout(resolve, 4500))
       ]);
 
       return {

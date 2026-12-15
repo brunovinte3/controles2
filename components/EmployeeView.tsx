@@ -422,6 +422,29 @@ const EmployeeView: React.FC<EmployeeViewProps> = ({ employees, onUpdate }) => {
                   </div>
                 </div>
 
+                {selectedCourse && (() => {
+                  const rec = emp.trainings?.[selectedCourse];
+                  const st = rec?.status || 'NOT_TRAINED';
+                  return (
+                    <div className="mb-3 px-3 py-2 rounded-xl bg-[#F8F7FD] border border-[#E7E3F6] flex items-center justify-between gap-2 text-[10px]">
+                      <span className="font-extrabold text-[#5439C7] truncate">{selectedCourse}</span>
+                      <span
+                        className={`font-black uppercase tabular-nums whitespace-nowrap ${
+                          st === 'VALID'
+                            ? 'text-[#00A850]'
+                            : st === 'EXPIRING'
+                              ? 'text-amber-600'
+                              : st === 'EXPIRED'
+                                ? 'text-red-600'
+                                : 'text-gray-500'
+                        }`}
+                      >
+                        {rec?.expiryDate ? `Venc: ${rec.expiryDate.split('-').reverse().join('/')}` : 'Não Realizado'}
+                      </span>
+                    </div>
+                  );
+                })()}
+
                 <button
                   onClick={() => setEditingEmp(emp)}
                   className="w-full py-2.5 bg-[#F4F3FB] hover:bg-[#5439C7] text-[#5439C7] hover:text-white rounded-xl text-[10px] font-bold uppercase tracking-wider transition-colors"

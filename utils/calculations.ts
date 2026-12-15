@@ -2,9 +2,18 @@ import { TrainingStatus, TrainingRecord, Employee, EmployeeSituation, CourseStat
 import { NR_COURSES } from '../constants';
 
 export const parseFlexibleDate = (dateStr: any): Date | null => {
-  if (!dateStr || dateStr === '-' || String(dateStr).toLowerCase() === 'n/a' || dateStr === '') return null;
+  if (dateStr === null || dateStr === undefined || dateStr === '-' || String(dateStr).toLowerCase() === 'n/a' || dateStr === '') return null;
   if (dateStr instanceof Date) return isNaN(dateStr.getTime()) ? null : dateStr;
+
+  // Suporte a número serial do Excel/Google Sheets (ex: 46316)
+  if (typeof dateStr === 'number' && dateStr > 20000 && dateStr < 80000) {
+    const excelEpoch = new Date(Date.UTC(1899, 11, 30));
+    excelEpoch.setUTCDate(excelEpoch.getUTCDate() + Math.floor(dateStr));
+    return isNaN(excelEpoch.getTime()) ? null : excelEpoch;
+  }
+
   const str = String(dateStr).trim();
+  if (!str || str === '-' || str.toLowerCase() === 'null') return null;
 
   if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
     const d = new Date(str);
@@ -13,6 +22,13 @@ export const parseFlexibleDate = (dateStr: any): Date | null => {
 
   if (/^\d{1,2}\/\d{1,2}\/\d{4}/.test(str)) {
     const [day, month, year] = str.split('/').map(Number);
+    const d = new Date(year, month - 1, day);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  if (/^\d{1,2}\/\d{1,2}\/\d{2}$/.test(str)) {
+    const [day, month, shortYear] = str.split('/').map(Number);
+    const year = shortYear >= 70 ? 1900 + shortYear : 2000 + shortYear;
     const d = new Date(year, month - 1, day);
     return isNaN(d.getTime()) ? null : d;
   }
